@@ -31,9 +31,9 @@ export function NeonButton({
   };
 
   const sizes = {
-    sm: 'px-3.5 py-1.5 text-xs rounded-xl',
-    md: 'px-4 py-2 text-sm rounded-xl',
-    lg: 'px-5 py-2.5 text-sm font-semibold rounded-xl'
+    sm: 'px-3.5 py-2 text-xs rounded-xl min-h-[36px]',
+    md: 'px-4 py-2.5 text-sm rounded-xl min-h-[42px]',
+    lg: 'px-5 py-3 text-sm font-semibold rounded-xl min-h-[46px]'
   };
 
   return (
@@ -41,7 +41,7 @@ export function NeonButton({
       type={type}
       disabled={disabled}
       onClick={onClick}
-      className={`inline-flex items-center justify-center gap-2 font-semibold transition-all duration-150 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${variants[variant] || variants.cyan} ${sizes[size]} ${className}`}
+      className={`inline-flex items-center justify-center gap-2 font-semibold touch-manipulation active:scale-[0.98] transition-all duration-150 disabled:opacity-45 disabled:cursor-not-allowed cursor-pointer ${variants[variant] || variants.cyan} ${sizes[size]} ${className}`}
     >
       {children}
     </button>
@@ -89,16 +89,16 @@ export function StatCard({ icon: Icon, label, value, subtext, accent = 'cyan' })
   };
 
   return (
-    <GlassCard className="p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-[11px] font-semibold uppercase tracking-wider text-[#71717A]">{label}</p>
-          <p className="text-2xl sm:text-3xl font-bold text-[#18181B] mt-1.5 font-mono tabular-nums">{value}</p>
-          {subtext && <p className="text-xs text-[#71717A] mt-1">{subtext}</p>}
+    <GlassCard className="p-3.5 sm:p-5">
+      <div className="flex items-start justify-between gap-2.5 sm:gap-3">
+        <div className="min-w-0">
+          <p className="text-[10px] sm:text-[11px] font-semibold uppercase tracking-wider text-[#71717A] truncate">{label}</p>
+          <p className="text-xl sm:text-3xl font-bold text-[#18181B] mt-1 sm:mt-1.5 font-mono tabular-nums truncate">{value}</p>
+          {subtext && <p className="text-[11px] sm:text-xs text-[#71717A] mt-0.5 sm:mt-1 truncate">{subtext}</p>}
         </div>
         {Icon && (
-          <div className={`p-2.5 rounded-xl border ${accents[accent] || accents.cyan}`}>
-            <Icon className="w-5 h-5" />
+          <div className={`p-2 sm:p-2.5 rounded-xl border shrink-0 ${accents[accent] || accents.cyan}`}>
+            <Icon className="w-4 h-4 sm:w-5 sm:h-5" />
           </div>
         )}
       </div>
@@ -109,21 +109,23 @@ export function StatCard({ icon: Icon, label, value, subtext, accent = 'cyan' })
 export function Modal({ open, onClose, title, subtitle, children, maxWidth = 'max-w-2xl' }) {
   if (!open) return null;
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#18181B]/40">
-      <div className={`bg-white border border-[#E4E4E7] shadow-xl w-full ${maxWidth} rounded-2xl max-h-[90vh] flex flex-col overflow-hidden`}>
-        <div className="flex items-start justify-between gap-4 px-6 py-4 border-b border-[#E4E4E7]">
-          <div>
-            <h3 className="text-lg font-bold text-[#18181B] font-display">{title}</h3>
-            {subtitle && <p className="text-xs text-[#71717A] mt-0.5">{subtitle}</p>}
+    <div className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-[#18181B]/45 backdrop-blur-[2px]">
+      <div className={`bg-white border border-[#E4E4E7] shadow-2xl w-full ${maxWidth} rounded-t-3xl sm:rounded-2xl max-h-[92dvh] flex flex-col overflow-hidden pb-safe`}>
+        <div className="flex items-start justify-between gap-3 px-4 sm:px-6 py-4 border-b border-[#E4E4E7] shrink-0">
+          <div className="min-w-0">
+            <h3 className="text-base sm:text-lg font-bold text-[#18181B] font-display leading-snug">{title}</h3>
+            {subtitle && <p className="text-xs text-[#71717A] mt-0.5 leading-relaxed">{subtitle}</p>}
           </div>
           <button
+            type="button"
             onClick={onClose}
-            className="p-2 rounded-lg bg-[#FAF9F6] hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] transition-colors cursor-pointer"
+            aria-label="Close modal"
+            className="p-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#71717A] hover:text-[#18181B] transition-colors cursor-pointer shrink-0"
           >
             <X className="w-4 h-4" />
           </button>
         </div>
-        <div className="p-6 overflow-y-auto">{children}</div>
+        <div className="p-4 sm:p-6 overflow-y-auto overscroll-contain">{children}</div>
       </div>
     </div>
   );

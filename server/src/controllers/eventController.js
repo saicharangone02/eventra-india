@@ -19,6 +19,7 @@ import {
   serializeEventPromosForClient,
   sanitizeEventForResponse
 } from '../utils/promoHelper.js';
+import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
 
 function makeSlug(title) {
   const base = title
@@ -29,23 +30,54 @@ function makeSlug(title) {
   return `${base}-${crypto.randomBytes(3).toString('hex')}`;
 }
 
-export async function sweepExpiredEvents(io) {
-  const now = new Date();
-  const expired = await Event.find({
-    status: { $in: ['published', 'live'] },
-    endDate: { $lte: now }
-  }).select('_id title');
+let lastEventSweepAt = 0;
+let activeEventSweepPromise = null;
 
-  if (!expired.length) return [];
+export async function sweepExpiredEvents(io, { force = false } = {}) {
+  const nowMs = Date.now();
+  if (!force && process.env.NODE_ENV !== 'test' && nowMs - lastEventSweepAt < 30000) {
+    return [];
+  }
+  if (activeEventSweepPromise) {
+    return activeEventSweepPromise;
+  }
 
-  const expiredIds = expired.map((e) => e._id);
-  await Event.updateMany(
-    { _id: { $in: expiredIds } },
-    { $set: { status: 'completed' } }
-  );
-  await closeEndedEventPolls(io);
-  io?.emit('events:expired', { eventIds: expiredIds.map(String) });
-  return expiredIds;
+  activeEventSweepPromise = (async () => {
+    lastEventSweepAt = Date.now();
+    const now = new Date();
+
+    // Mark published events currently inside [startDate, endDate) as live
+    await Event.updateMany(
+      {
+        status: 'published',
+        startDate: { $lte: now },
+        endDate: { $gt: now }
+      },
+      { $set: { status: 'live' } }
+    );
+
+    // Expire any published/live events once endDate is reached
+    const expired = await Event.find({
+      status: { $in: ['published', 'live'] },
+      endDate: { $lte: now }
+    }).select('_id').lean();
+
+    if (expired.length) {
+      const expiredIds = expired.map((e) => e._id);
+      await Event.updateMany(
+        { _id: { $in: expiredIds } },
+        { $set: { status: 'completed' } }
+      );
+      io?.emit('events:expired', { eventIds: expiredIds.map(String) });
+    }
+
+    await closeEndedEventPolls(io);
+    return expired.map((e) => e._id);
+  })().finally(() => {
+    activeEventSweepPromise = null;
+  });
+
+  return activeEventSweepPromise;
 }
 
 function syncTiersFromSeatMap(seatMap, existingTiers = []) {
@@ -143,9 +175,15 @@ export const listEvents = asyncHandler(async (req, res) => {
   if (sort === 'newest') sortObj = { createdAt: -1 };
   if (sort === 'popular') sortObj = { 'stats.views': -1 };
 
-  const events = await Event.find(filter)
+  let query = Event.find(filter)
     .populate('organizer', 'name email organization title role')
     .sort(sortObj);
+
+  if (!organizer) {
+    query = query.select('-waitlist -agenda -sponsors -seatMap.bookedSeats -promoCodes.usedBy');
+  }
+
+  const events = await query.lean();
 
   res.json({
     success: true,
@@ -167,10 +205,19 @@ export const getEvent = asyncHandler(async (req, res) => {
   if (!event) {
     throw new ApiError(404, 'Event not found.');
   }
-  if (event.endDate && new Date(event.endDate).getTime() <= Date.now() && ['published', 'live'].includes(event.status)) {
+  const nowMs = Date.now();
+  if (event.endDate && new Date(event.endDate).getTime() <= nowMs && ['published', 'live'].includes(event.status)) {
     event.status = 'completed';
     await event.save();
     await closeEndedEventPolls(event, req.app?.get('io')).catch(() => {});
+  } else if (
+    event.status === 'published' &&
+    event.startDate &&
+    new Date(event.startDate).getTime() <= nowMs &&
+    (!event.endDate || new Date(event.endDate).getTime() > nowMs)
+  ) {
+    event.status = 'live';
+    await event.save();
   }
 
   if ((event.promoCodes || []).length < 2) {
@@ -361,10 +408,19 @@ export const updateEvent = asyncHandler(async (req, res) => {
   if (!event) {
     throw new ApiError(404, 'Event not found.');
   }
-  if (event.endDate && new Date(event.endDate).getTime() <= Date.now() && ['published', 'live'].includes(event.status)) {
+  const nowMs = Date.now();
+  if (event.endDate && new Date(event.endDate).getTime() <= nowMs && ['published', 'live'].includes(event.status)) {
     event.status = 'completed';
     await event.save();
     await closeEndedEventPolls(event, req.app?.get('io')).catch(() => {});
+  } else if (
+    event.status === 'published' &&
+    event.startDate &&
+    new Date(event.startDate).getTime() <= nowMs &&
+    (!event.endDate || new Date(event.endDate).getTime() > nowMs)
+  ) {
+    event.status = 'live';
+    await event.save();
   }
 
   const isOwner = String(event.organizer) === String(req.user._id);
@@ -411,10 +467,19 @@ export const deleteEvent = asyncHandler(async (req, res) => {
   if (!event) {
     throw new ApiError(404, 'Event not found.');
   }
-  if (event.endDate && new Date(event.endDate).getTime() <= Date.now() && ['published', 'live'].includes(event.status)) {
+  const nowMs = Date.now();
+  if (event.endDate && new Date(event.endDate).getTime() <= nowMs && ['published', 'live'].includes(event.status)) {
     event.status = 'completed';
     await event.save();
     await closeEndedEventPolls(event, req.app?.get('io')).catch(() => {});
+  } else if (
+    event.status === 'published' &&
+    event.startDate &&
+    new Date(event.startDate).getTime() <= nowMs &&
+    (!event.endDate || new Date(event.endDate).getTime() > nowMs)
+  ) {
+    event.status = 'live';
+    await event.save();
   }
 
   const isOwner = String(event.organizer) === String(req.user._id);
@@ -461,6 +526,7 @@ export const broadcastAnnouncement = asyncHandler(async (req, res) => {
 
   const event = await Event.findById(req.params.id);
   if (!event) throw new ApiError(404, 'Event not found.');
+  assertEventOpenForRegistration(event, ApiError);
 
   const isOwner = String(event.organizer) === String(req.user._id);
   if (!isOwner && req.user.role !== ROLES.SUPER_ADMIN) {
@@ -582,6 +648,7 @@ export const addOrUpdatePromoCode = asyncHandler(async (req, res) => {
 
   const event = await Event.findById(req.params.id);
   if (!event) throw new ApiError(404, 'Event not found.');
+  assertEventOpenForRegistration(event, ApiError);
   if (String(event.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Not authorized to manage promo codes for this event.');
   }
@@ -615,6 +682,7 @@ export const joinEventWaitlist = asyncHandler(async (req, res) => {
 
   const event = await Event.findById(req.params.id);
   if (!event) throw new ApiError(404, 'Event not found.');
+  assertEventOpenForRegistration(event, ApiError);
 
   const existing = (event.waitlist || []).find(
     (w) => String(w.user) === String(req.user._id) && !w.notified

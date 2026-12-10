@@ -2,14 +2,14 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import {
   Building2, CalendarCheck2, FileCheck2, ShieldCheck, Upload,
-  Landmark, ArrowLeft, LogIn, CheckCircle2, Sparkles, CreditCard
+  Landmark, ArrowLeft, LogIn, CheckCircle2, Sparkles, CreditCard, Mail, KeyRound
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { ForgotPasswordModal } from '../components/auth/ForgotPasswordModal.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
-import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
+import { GlassCard, NeonButton, StatusBadge, Modal } from '../components/ui/GlassUI.jsx';
 import { PasswordInput } from '../components/ui/PasswordInput.jsx';
 import { formatINR } from '../utils/format.js';
 
@@ -42,6 +42,10 @@ export function PartnerPortalPage() {
 
   const [signInForm, setSignInForm] = useState({ email: '', password: '' });
   const [partnerResetOpen, setPartnerResetOpen] = useState(false);
+  const [partnerOtpOpen, setPartnerOtpOpen] = useState(false);
+  const [partnerOtp, setPartnerOtp] = useState('');
+  const [partnerPreviewOtp, setPartnerPreviewOtp] = useState('');
+  const [verifyingOtp, setVerifyingOtp] = useState(false);
   const [form, setForm] = useState({
     name: '',
     email: '',
@@ -96,15 +100,43 @@ export function PartnerPortalPage() {
     }
   };
 
+  const sendPartnerRegistrationOtp = async () => {
+    setSubmitting(true);
+    setPartnerPreviewOtp('');
+    try {
+      const res = await apiRequest('/auth/send-registration-otp', {
+        method: 'POST',
+        body: { email: form.email, name: form.name, role: partnerTrack }
+      });
+      toast(res.message || 'Verification OTP sent to your business email.', 'success');
+      if (res.devPreviewOtp) setPartnerPreviewOtp(res.devPreviewOtp);
+      setPartnerOtp('');
+      setPartnerOtpOpen(true);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
   const handlePartnerApply = async (e) => {
     e.preventDefault();
-    if (!/^\d{6}$/.test(form.password)) {
-      toast('Password must be a mandatory 6-digit numeric PIN (e.g., 482910).', 'error');
+    if (!form.password || form.password.length < 6) {
+      toast('Password must be at least 6 characters long (letters, numbers, or special characters).', 'error');
       return;
     }
+    await sendPartnerRegistrationOtp();
+  };
 
-    setSubmitting(true);
+  const handleVerifyOtpAndContinue = async (e) => {
+    e.preventDefault();
+    setVerifyingOtp(true);
     try {
+      const verifyRes = await apiRequest('/auth/verify-registration-otp', {
+        method: 'POST',
+        body: { email: form.email, otp: partnerOtp }
+      });
+
       const user = await partnerRegister({
         role: partnerTrack,
         name: form.name,
@@ -121,11 +153,13 @@ export function PartnerPortalPage() {
           ifscCode: form.ifscCode,
           upiId: form.upiId
         },
-        kycDocuments: []
+        kycDocuments: [],
+        verificationToken: verifyRes.verificationToken
       });
 
+      setPartnerOtpOpen(false);
       if (user.partnerPlan?.status === 'pending_payment' && selectedPlanObj?.key) {
-        toast('Account saved! Pay your subscription fee next to unlock KYC document upload.', 'info');
+        toast('Email verified & account saved! Complete your subscription fee next to unlock KYC document upload.', 'info');
         const order = await apiRequest('/payments/create-order', {
           method: 'POST',
           body: {
@@ -144,7 +178,7 @@ export function PartnerPortalPage() {
     } catch (err) {
       toast(err.message, 'error');
     } finally {
-      setSubmitting(false);
+      setVerifyingOtp(false);
     }
   };
 
@@ -166,20 +200,20 @@ export function PartnerPortalPage() {
           </p>
         </div>
 
-        <div className="flex p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] shrink-0">
+        <div className="grid grid-cols-2 sm:flex p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] shrink-0 w-full sm:w-auto">
           <button
             type="button"
             onClick={() => setMode('apply')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
               mode === 'apply' ? 'bg-[#065F46] text-white' : 'text-[#71717A] hover:text-[#18181B]'
             }`}
           >
-            New Partner Application
+            New Application
           </button>
           <button
             type="button"
             onClick={() => setMode('signin')}
-            className={`px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+            className={`px-3 sm:px-4 py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer text-center ${
               mode === 'signin' ? 'bg-[#065F46] text-white' : 'text-[#71717A] hover:text-[#18181B]'
             }`}
           >
@@ -348,14 +382,13 @@ export function PartnerPortalPage() {
                     />
                   </div>
                   <div>
-                    <label className="text-[#18181B] block mb-1 font-semibold">6-Digit Password PIN (Mandatory) *</label>
+                    <label className="text-[#18181B] block mb-1 font-semibold">Password (Min 6 characters) *</label>
                     <PasswordInput
                       required
-                      sixDigitOnly
                       autoComplete="new-password"
                       value={form.password}
                       onChange={(e) => setForm({ ...form, password: e.target.value })}
-                      placeholder="6-digit PIN (e.g. 482910)"
+                      placeholder="Min 6 chars (letters, numbers, symbols)"
                     />
                   </div>
                 </div>
@@ -528,6 +561,69 @@ export function PartnerPortalPage() {
           </div>
         </div>
       )}
+
+      <Modal
+        open={partnerOtpOpen}
+        onClose={() => setPartnerOtpOpen(false)}
+        title="Verify Business Email"
+        subtitle="Confirm your email OTP before completing partner registration & package payment"
+        maxWidth="max-w-md"
+      >
+        <form onSubmit={handleVerifyOtpAndContinue} className="space-y-4">
+          <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs text-[#065F46] space-y-1">
+            <p className="font-semibold flex items-center gap-1.5">
+              <Mail className="w-4 h-4 shrink-0" /> Verification Code Sent
+            </p>
+            <p>
+              Enter the 6-digit OTP sent to <strong className="font-mono">{form.email}</strong>.
+            </p>
+          </div>
+
+          {partnerPreviewOtp && (
+            <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#92400E] space-y-0.5">
+              <p className="font-semibold">Local Email Preview Mode</p>
+              <p>
+                Verification OTP: <strong className="font-mono text-sm">{partnerPreviewOtp}</strong>
+              </p>
+            </div>
+          )}
+
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-semibold text-[#18181B]">6-Digit Verification OTP *</label>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={sendPartnerRegistrationOtp}
+                className="text-xs font-semibold text-[#065F46] hover:underline cursor-pointer disabled:opacity-50"
+              >
+                Resend OTP
+              </button>
+            </div>
+            <input
+              required
+              autoFocus
+              maxLength={6}
+              inputMode="numeric"
+              value={partnerOtp}
+              onChange={(e) => setPartnerOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
+              placeholder="Enter 6-digit OTP"
+              className="glass-input w-full rounded-xl px-4 py-2.5 text-sm font-mono tracking-widest"
+            />
+          </div>
+
+          <NeonButton
+            type="submit"
+            variant="emerald"
+            size="lg"
+            className="w-full"
+            disabled={verifyingOtp || partnerOtp.length < 6}
+          >
+            <KeyRound className="w-4 h-4" />
+            {verifyingOtp ? 'Verifying & Preparing Payment...' : 'Verify OTP & Continue to Payment'}
+          </NeonButton>
+        </form>
+      </Modal>
 
       <PaymentGatewayModal
         open={Boolean(pendingPlanOrder)}

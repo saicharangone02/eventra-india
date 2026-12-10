@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import {
   Calendar, MapPin, Ticket, MessageSquare, Star,
@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useSocket } from '../context/SocketContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
-import { formatINR, isEventLiveNow } from '../utils/format.js';
+import { formatINR, isEventLiveNow, getEventLifecycle } from '../utils/format.js';
 
 const CONCIERGE_QUICK_PROMPTS = [
   'Venue address & gate entry',
@@ -46,6 +46,9 @@ export function EventDetailPage() {
   const [askingConcierge, setAskingConcierge] = useState(false);
   const [joiningWaitlist, setJoiningWaitlist] = useState(false);
   const [waitlistJoined, setWaitlistJoined] = useState(false);
+  const [nowTick, setNowTick] = useState(() => Date.now());
+  const eventRef = useRef(null);
+  eventRef.current = event;
 
   const loadData = useCallback(async () => {
     setPolls([]);
@@ -90,12 +93,14 @@ export function EventDetailPage() {
   useEffect(() => {
     if (!event) return;
     const interval = setInterval(() => {
-      if (!isEventLiveNow(event)) {
+      const currentNow = Date.now();
+      setNowTick(currentNow);
+      if (!isEventLiveNow(event, currentNow)) {
         setPollLiveAllowed(false);
         setPolls([]);
         setEngagementTab((prev) => (prev === 'polls' ? 'qa' : prev));
       }
-    }, 15000);
+    }, 10000);
     return () => clearInterval(interval);
   }, [event]);
 
@@ -106,15 +111,14 @@ export function EventDetailPage() {
     const onInteraction = () => loadData();
     const onSeatsUpdated = () => {
       loadData();
-      toast('Seat map availability just updated live.', 'info');
+      toast('Seat availability just updated live.', 'info');
     };
     const onPollUpdate = (updatedPoll) => {
-      if (!isAuthenticated) return;
+      if (!isAuthenticated || !isEventLiveNow(eventRef.current)) return;
       if (!updatedPoll?._id) return loadData();
       const pollEvId = String(updatedPoll.event?._id || updatedPoll.event || '');
       if (pollEvId && pollEvId !== String(id)) return;
       setPolls((prev) => {
-        if (!pollLiveAllowed && prev.length === 0) return prev;
         const exists = prev.some((p) => p._id === updatedPoll._id);
         return exists
           ? prev.map((p) => (p._id === updatedPoll._id ? updatedPoll : p))
@@ -287,25 +291,38 @@ export function EventDetailPage() {
   if (!event) return null;
 
   const imgSrc = event.coverImage || '/images/events/ai-summit-bengaluru.jpg';
-  const hasEnded = Boolean(event.endDate && new Date(event.endDate).getTime() < Date.now());
-  const showCancelledOrClosed = ['cancelled', 'completed', 'draft'].includes(event.status) || hasEnded;
-  const showLivePolls = Boolean(isAuthenticated && isEventLiveNow(event) && pollLiveAllowed);
+  const lifecycle = getEventLifecycle(event, nowTick);
+  const canRegister = lifecycle.canRegister;
+  const hasEnded = lifecycle.hasEnded;
+  const showCancelledOrClosed = !canRegister && !lifecycle.isLive;
+  const showLivePolls = Boolean(isAuthenticated && lifecycle.isLive && pollLiveAllowed);
   const tiers = event.ticketTiers || [];
   const tracks = ['All', ...new Set((event.agenda || []).map((a) => a.track).filter(Boolean))];
   const visibleAgenda = (event.agenda || []).filter((s) => agendaTrack === 'All' || s.track === agendaTrack);
 
   return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8 space-y-8">
+    <div className="max-w-[1400px] mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-8">
       {showCancelledOrClosed && (
-        <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] text-sm text-[#9F1239] font-medium">
-          This show is marked <strong className="uppercase">{event.status}</strong>. Pass sales and live stage polls are closed.
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] text-xs sm:text-sm text-[#9F1239] font-medium">
+          {lifecycle.registrationClosedReason || `This event is marked ${event.status.toUpperCase()}.`} Live polls are closed.
+        </div>
+      )}
+
+      {lifecycle.isLive && (
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs sm:text-sm text-[#065F46] font-medium flex flex-wrap items-center justify-between gap-2">
+          <span>
+            <strong>Event In Progress:</strong> Registrations are now closed since the event has started.
+          </span>
+          {showLivePolls && (
+            <StatusBadge color="rose"><Radio className="w-3 h-3 animate-pulse" /> Live Polls Active</StatusBadge>
+          )}
         </div>
       )}
 
       {liveBanner && (
-        <div className="p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] flex items-center gap-3">
+        <div className="p-3.5 sm:p-4 rounded-2xl bg-[#FFF1F2] border border-[#FECDD3] flex items-center gap-3">
           <Radio className="w-5 h-5 text-[#E11D48] animate-pulse shrink-0" />
-          <div className="text-sm">
+          <div className="text-xs sm:text-sm">
             <span className="font-bold text-[#18181B]">{liveBanner.title}: </span>
             <span className="text-[#71717A]">{liveBanner.message}</span>
           </div>
@@ -314,12 +331,12 @@ export function EventDetailPage() {
 
       {/* Event Cover Hero + Passes Summary Rail */}
       <GlassCard className="overflow-hidden">
-        <div className="relative h-64 sm:h-88 overflow-hidden border-b border-[#E4E4E7]">
-          <img src={imgSrc} alt={event.title} className="w-full h-full object-cover" />
-          <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/85 via-[#18181B]/35 to-transparent" />
+        <div className="relative min-h-[290px] sm:min-h-[360px] flex flex-col justify-end overflow-hidden border-b border-[#E4E4E7] bg-[#18181B]">
+          <img src={imgSrc} alt={event.title} decoding="async" className="absolute inset-0 w-full h-full object-cover" />
+          <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/90 via-[#18181B]/45 to-transparent" />
 
-          <div className="absolute inset-x-0 bottom-0 p-6 sm:p-8 space-y-3">
-            <div className="flex flex-wrap items-center gap-2">
+          <div className="relative z-10 p-4 sm:p-8 space-y-2.5 sm:space-y-3">
+            <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <StatusBadge color="emerald">{event.category}</StatusBadge>
               <StatusBadge color="violet">{event.mode}</StatusBadge>
               {event.seatMap?.enabled && <StatusBadge color="amber">Reserved Seating</StatusBadge>}
@@ -329,27 +346,27 @@ export function EventDetailPage() {
                 </StatusBadge>
               )}
             </div>
-            <h1 className="text-2xl sm:text-4xl font-bold text-white font-display">{event.title}</h1>
-            {event.tagline && <p className="text-sm sm:text-base text-white/90 max-w-3xl">{event.tagline}</p>}
+            <h1 className="text-xl sm:text-4xl font-bold text-white font-display leading-snug">{event.title}</h1>
+            {event.tagline && <p className="text-xs sm:text-base text-white/90 max-w-3xl">{event.tagline}</p>}
 
-            <div className="flex flex-wrap items-center gap-5 pt-1 text-xs sm:text-sm text-white/90">
-              <span className="flex items-center gap-2">
-                <Calendar className="w-4 h-4" />
+            <div className="flex flex-wrap items-center gap-3 sm:gap-5 pt-1 text-xs sm:text-sm text-white/90">
+              <span className="flex items-center gap-1.5 sm:gap-2">
+                <Calendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 {new Date(event.startDate).toLocaleString('en-IN')}
               </span>
-              <span className="flex items-center gap-2">
-                <MapPin className="w-4 h-4" />
+              <span className="flex items-center gap-1.5 sm:gap-2">
+                <MapPin className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 {event.venue?.name} • {event.venue?.city}
               </span>
-              <span className="flex items-center gap-2">
-                <User className="w-4 h-4" />
+              <span className="flex items-center gap-1.5 sm:gap-2">
+                <User className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 Hosted by {event.organizer?.organization || event.organizer?.name}
               </span>
             </div>
           </div>
         </div>
 
-        <div className="p-6 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        <div className="p-4 sm:p-8 grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
           <div className="lg:col-span-7 space-y-4">
             <p className="text-sm text-[#71717A] leading-relaxed">{event.description}</p>
             <div className="flex flex-wrap items-center gap-2.5">
@@ -373,9 +390,9 @@ export function EventDetailPage() {
 
           <div className="lg:col-span-5 p-4 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-xs font-mono uppercase tracking-wider text-[#71717A]">Pass Tiers &amp; Pricing (INR)</span>
-              {!showCancelledOrClosed && (
-                <span className="text-[11px] font-mono text-[#065F46] font-semibold">Max 4 seats / user</span>
+              <span className="text-xs font-mono uppercase tracking-wider text-[#71717A]">Registration Slots &amp; Fees (INR)</span>
+              {canRegister && (
+                <span className="text-[11px] font-mono text-[#065F46] font-semibold">Max 4 slots / user</span>
               )}
             </div>
             {tiers.length > 0 && (
@@ -399,10 +416,12 @@ export function EventDetailPage() {
             {(() => {
               const totalRemaining = tiers.reduce((sum, t) => sum + Math.max(0, (t.capacity || 0) - (t.sold || 0)), 0);
               const isSoldOut = tiers.length > 0 && totalRemaining === 0;
-              if (user?.role === 'vendor' || showCancelledOrClosed) {
+              if (user?.role === 'vendor' || !canRegister) {
                 return (
                   <p className="text-xs text-[#71717A] font-medium text-center py-1">
-                    {showCancelledOrClosed ? 'Registrations are closed for this show.' : 'Vendor accounts cannot book attendee passes.'}
+                    {user?.role === 'vendor'
+                      ? 'Vendor accounts cannot register as event attendees.'
+                      : lifecycle.registrationClosedReason || 'Registrations are closed for this event.'}
                   </p>
                 );
               }
@@ -430,7 +449,7 @@ export function EventDetailPage() {
                     }}
                   >
                     <Clock className="w-4 h-4" />
-                    {waitlistJoined ? 'On Priority Waitlist' : joiningWaitlist ? 'Joining...' : 'Sold Out — Join Waitlist'}
+                    {waitlistJoined ? 'On Priority Waitlist' : joiningWaitlist ? 'Joining...' : 'Full — Join Registration Waitlist'}
                   </NeonButton>
                 );
               }
@@ -440,7 +459,7 @@ export function EventDetailPage() {
                   className="w-full"
                   onClick={() => (isAuthenticated ? navigate(`/checkout/${event._id}`) : navigate('/auth'))}
                 >
-                  <Ticket className="w-4 h-4" /> Book Now
+                  <Ticket className="w-4 h-4" /> Register Now
                 </NeonButton>
               );
             })()}
@@ -449,8 +468,8 @@ export function EventDetailPage() {
       </GlassCard>
 
       {/* Venue Seating Sections Overview */}
-      {!showCancelledOrClosed && event.seatMap?.enabled && event.seatMap.sections?.length > 0 && (
-        <GlassCard className="p-6 space-y-4">
+      {canRegister && event.seatMap?.enabled && event.seatMap.sections?.length > 0 && (
+        <GlassCard className="p-4 sm:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
               <StatusBadge color="emerald">{event.seatMap.layoutType?.toUpperCase() || 'THEATER'} SEATING</StatusBadge>
@@ -464,7 +483,7 @@ export function EventDetailPage() {
                 size="sm"
                 onClick={() => (isAuthenticated ? navigate(`/checkout/${event._id}`) : navigate('/auth'))}
               >
-                Book Now
+                Register &amp; Pick Slots
               </NeonButton>
             )}
           </div>
@@ -844,6 +863,32 @@ export function EventDetailPage() {
           </GlassCard>
         </div>
       </div>
+
+      {/* Sticky Mobile Registration Action Bar */}
+      {canRegister && user?.role !== 'vendor' && tiers.length > 0 && (() => {
+        const minTierPrice = Math.min(...tiers.map((t) => Number(t.price || 0)));
+        const anyRemaining = tiers.some((t) => Math.max(0, (t.capacity || 0) - (t.sold || 0)) > 0);
+        if (!anyRemaining) return null;
+        return (
+          <div className="lg:hidden fixed bottom-[62px] inset-x-3 z-30 pb-safe no-print">
+            <div className="bg-white/95 dark:bg-[#151917]/95 backdrop-blur-md border border-[#E6E2D8] shadow-xl rounded-2xl px-4 py-2.5 flex items-center justify-between gap-3">
+              <div>
+                <p className="text-[10px] uppercase tracking-wider font-semibold text-[#71717A]">Registration From</p>
+                <p className="font-mono font-extrabold text-base text-[#18181B]">
+                  {minTierPrice === 0 ? 'Free RSVP' : formatINR(minTierPrice)}
+                </p>
+              </div>
+              <NeonButton
+                variant="emerald"
+                size="md"
+                onClick={() => (isAuthenticated ? navigate(`/checkout/${event._id}`) : navigate('/auth'))}
+              >
+                <Ticket className="w-4 h-4" /> Register Now
+              </NeonButton>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

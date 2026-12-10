@@ -7,12 +7,84 @@ export function formatMoney(inrAmount = 0) {
   return formatINR(Math.round(Number(inrAmount) || 0));
 }
 
-export function isEventLiveNow(event) {
-  if (!event) return false;
-  if (['draft', 'completed', 'cancelled'].includes(event.status)) return false;
-  if (!event.startDate || !event.endDate) return false;
-  const now = Date.now();
-  return now >= new Date(event.startDate).getTime() && now <= new Date(event.endDate).getTime();
+export function getEventLifecycle(event, nowMs = Date.now()) {
+  if (!event) {
+    return {
+      phase: 'unknown',
+      canRegister: false,
+      isLive: false,
+      isUpcoming: false,
+      hasEnded: true,
+      registrationClosedReason: 'Event not found.'
+    };
+  }
+
+  const status = String(event.status || 'published');
+  const startMs = event.startDate ? new Date(event.startDate).getTime() : null;
+  const endMs = event.endDate ? new Date(event.endDate).getTime() : null;
+
+  if (status === 'cancelled') {
+    return {
+      phase: 'cancelled',
+      canRegister: false,
+      isLive: false,
+      isUpcoming: false,
+      hasEnded: true,
+      registrationClosedReason: 'Registrations are closed because this event was cancelled.'
+    };
+  }
+
+  if (status === 'draft') {
+    return {
+      phase: 'draft',
+      canRegister: false,
+      isLive: false,
+      isUpcoming: false,
+      hasEnded: false,
+      registrationClosedReason: 'This event is not published for registration yet.'
+    };
+  }
+
+  if (status === 'completed' || (endMs !== null && Number.isFinite(endMs) && nowMs >= endMs)) {
+    return {
+      phase: 'ended',
+      canRegister: false,
+      isLive: false,
+      isUpcoming: false,
+      hasEnded: true,
+      registrationClosedReason: 'Registrations are closed because this event has already ended.'
+    };
+  }
+
+  const withinLiveWindow =
+    startMs !== null &&
+    Number.isFinite(startMs) &&
+    nowMs >= startMs &&
+    (endMs === null || !Number.isFinite(endMs) || nowMs < endMs);
+
+  if (withinLiveWindow) {
+    return {
+      phase: 'live',
+      canRegister: false,
+      isLive: true,
+      isUpcoming: false,
+      hasEnded: false,
+      registrationClosedReason: 'Registrations are closed because this event has already started and is currently live.'
+    };
+  }
+
+  return {
+    phase: 'upcoming',
+    canRegister: true,
+    isLive: false,
+    isUpcoming: true,
+    hasEnded: false,
+    registrationClosedReason: ''
+  };
+}
+
+export function isEventLiveNow(event, nowMs = Date.now()) {
+  return getEventLifecycle(event, nowMs).isLive;
 }
 
 export const MAX_UPLOAD_BYTES = 1024 * 1024; // 1 MB

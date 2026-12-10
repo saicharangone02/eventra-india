@@ -108,11 +108,18 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
         : 'text-[#6B6B73] hover:text-[#141413] hover:bg-[#F5F2EB]'
     }`;
 
+  const bottomNavClass = ({ isActive }) =>
+    `flex-1 flex flex-col items-center justify-center gap-1 py-2 text-[10px] font-semibold transition-colors ${
+      isActive ? 'text-[#065F46] dark:text-[#34D399]' : 'text-[#71717A] dark:text-[#A3A098]'
+    }`;
+
   return (
-    <header className="sticky top-0 z-40 px-2 sm:px-4 pt-2 sm:pt-3 pb-2 no-print bg-[#FAF8F4]/92 dark:bg-[#0D0F0E]/92 backdrop-blur-md border-b border-[#E6E2D8] dark:border-[#272D2A] transition-colors">
-      <nav className="relative max-w-[1400px] mx-auto px-1 sm:px-4 h-13 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
+    <>
+    <header className="sticky top-0 z-40 px-3 sm:px-4 pt-2 sm:pt-3 pb-2 no-print bg-[#FAF8F4]/92 dark:bg-[#0D0F0E]/92 backdrop-blur-md border-b border-[#E6E2D8] dark:border-[#272D2A] transition-colors">
+      <nav className="relative max-w-[1400px] mx-auto px-0.5 sm:px-4 h-12 sm:h-14 flex items-center justify-between gap-2 sm:gap-3">
         <Link to="/" className="group shrink-0 hover:opacity-95 transition-opacity">
-          <BrandLogo size="md" tagline="Live Events • India" />
+          <span className="sm:hidden"><BrandLogo size="sm" showTagline={false} /></span>
+          <span className="hidden sm:inline-flex"><BrandLogo size="md" tagline="Live Events • India" /></span>
         </Link>
 
         <div className="hidden md:flex items-center gap-1">
@@ -349,5 +356,46 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
         </div>
       )}
     </header>
+
+    {/* Native Mobile Bottom Quick-Navigation Bar */}
+    <nav
+      aria-label="Mobile navigation"
+      className="md:hidden fixed bottom-0 inset-x-0 z-40 no-print bg-white/95 dark:bg-[#151917]/95 backdrop-blur-lg border-t border-[#E6E2D8] dark:border-[#272D2A] shadow-[0_-4px_20px_rgba(20,20,19,0.06)] pb-safe"
+    >
+      <div className="flex items-stretch justify-around px-2">
+        <NavLink to="/" end className={bottomNavClass}>
+          <Home className="w-5 h-5" />
+          <span>Home</span>
+        </NavLink>
+        <NavLink to="/explore" className={bottomNavClass}>
+          <Compass className="w-5 h-5" />
+          <span>Shows</span>
+        </NavLink>
+        {isAuthenticated ? (
+          <>
+            <NavLink to="/dashboard" className={bottomNavClass}>
+              <LayoutDashboard className="w-5 h-5" />
+              <span>{user?.role === 'attendee' ? 'Passes' : 'Studio'}</span>
+            </NavLink>
+            <NavLink to="/profile" className={bottomNavClass}>
+              <UserCircle className="w-5 h-5" />
+              <span>Profile</span>
+            </NavLink>
+          </>
+        ) : (
+          <>
+            <NavLink to="/partners" className={bottomNavClass}>
+              <Sparkles className="w-5 h-5" />
+              <span>Partners</span>
+            </NavLink>
+            <NavLink to="/auth" className={bottomNavClass}>
+              <UserCircle className="w-5 h-5" />
+              <span>Sign In</span>
+            </NavLink>
+          </>
+        )}
+      </div>
+    </nav>
+    </>
   );
 }

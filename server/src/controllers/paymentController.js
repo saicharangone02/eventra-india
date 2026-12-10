@@ -18,6 +18,7 @@ import {
   getEffectivePartnerPrivileges
 } from '../utils/partnerPlans.js';
 import { validatePromoCodeForUser } from '../utils/promoHelper.js';
+import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
 
 function createTransactionId() {
   const hex = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -544,9 +545,11 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
 
   const event = await Event.findById(eventId).populate('organizer', 'role partnerPlan');
   if (!event) throw new ApiError(404, 'Event not found.');
-  if (!['published', 'live'].includes(event.status)) {
-    throw new ApiError(400, 'Ticket sales are currently closed for this event.');
+  if (event.endDate && new Date(event.endDate).getTime() <= Date.now() && ['published', 'live'].includes(event.status)) {
+    event.status = 'completed';
+    await event.save();
   }
+  assertEventOpenForRegistration(event, ApiError);
 
   const cleanSeats = Array.isArray(selectedSeats)
     ? [...new Set(selectedSeats.map((s) => String(s).trim().toUpperCase()).filter(Boolean))]

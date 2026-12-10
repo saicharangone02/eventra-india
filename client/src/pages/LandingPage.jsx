@@ -9,7 +9,7 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { useSocket } from '../context/SocketContext.jsx';
 import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { EventCard } from '../components/events/EventCard.jsx';
-import { formatINR } from '../utils/format.js';
+import { formatINR, getEventLifecycle } from '../utils/format.js';
 
 export function LandingPage({ onOpenCopilot }) {
   const { user, isAuthenticated } = useAuth();
@@ -17,6 +17,7 @@ export function LandingPage({ onOpenCopilot }) {
   const navigate = useNavigate();
   const [featuredEvents, setFeaturedEvents] = useState([]);
   const [spotlightShow, setSpotlightShow] = useState(null);
+  const [featuredLoading, setFeaturedLoading] = useState(true);
   const [heroSearch, setHeroSearch] = useState('');
 
   const loadFeatured = useCallback(() => {
@@ -30,7 +31,8 @@ export function LandingPage({ onOpenCopilot }) {
         const withSeats = list.find((e) => e.seatMap?.enabled) || list[0] || null;
         setSpotlightShow(withSeats);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setFeaturedLoading(false));
   }, []);
 
   useEffect(() => {
@@ -64,44 +66,47 @@ export function LandingPage({ onOpenCopilot }) {
   ];
 
   const spotlightImg = spotlightShow?.coverImage || '/images/events/ai-summit-bengaluru.jpg';
+  const spotlightLifecycle = getEventLifecycle(spotlightShow);
 
   return (
-    <div className="space-y-16 pb-14 pt-8">
+    <div className="space-y-10 sm:space-y-16 pb-10 sm:pb-14 pt-4 sm:pt-8">
       {/* Clean Hero Section */}
-      <section className="max-w-[1400px] mx-auto px-4 sm:px-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          <div className="lg:col-span-7 space-y-6">
-            <h1 className="text-3xl sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight leading-[1.08] font-display text-[#141413]">
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center">
+          <div className="lg:col-span-7 space-y-5 sm:space-y-6">
+            <h1 className="text-[1.9rem] leading-[1.12] sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight font-display text-[#141413]">
               India&apos;s Premier Stage for{' '}
               <span className="brand-gradient-text">Concerts, Summits &amp; Live Experiences.</span>
             </h1>
 
-            <p className="text-base sm:text-lg text-[#6B6B73] leading-relaxed max-w-2xl">
+            <p className="text-sm sm:text-lg text-[#6B6B73] leading-relaxed max-w-2xl">
               Reserve handpicked arena seats, executive summit passes, and bespoke cultural evenings across India&apos;s finest auditoriums and convention venues.
             </p>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <Link to="/explore">
-                <NeonButton variant="cyan" size="lg">
+            <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3">
+              <Link to="/explore" className="w-full sm:w-auto">
+                <NeonButton variant="cyan" size="lg" className="w-full sm:w-auto">
                   Explore Upcoming Shows <ArrowRight className="w-4 h-4" />
                 </NeonButton>
               </Link>
-              <Link to={isAuthenticated ? '/dashboard' : '/auth'}>
-                <NeonButton variant="glass" size="lg">
-                  {isAuthenticated
-                    ? user?.role === 'attendee'
-                      ? 'My Digital Passes'
-                      : 'Open Workspace'
-                    : 'Sign In'}
+              <div className="grid grid-cols-2 sm:flex gap-2.5 sm:gap-3">
+                <Link to={isAuthenticated ? '/dashboard' : '/auth'} className="w-full sm:w-auto">
+                  <NeonButton variant="glass" size="lg" className="w-full sm:w-auto">
+                    {isAuthenticated
+                      ? user?.role === 'attendee'
+                        ? 'My Passes'
+                        : 'Workspace'
+                      : 'Sign In'}
+                  </NeonButton>
+                </Link>
+                <NeonButton variant="glass" size="lg" onClick={onOpenCopilot} className="w-full sm:w-auto">
+                  <Bot className="w-4 h-4 text-[#D97706]" /> Concierge
                 </NeonButton>
-              </Link>
-              <NeonButton variant="glass" size="lg" onClick={onOpenCopilot}>
-                <Bot className="w-4 h-4 text-[#D97706]" /> Ask Event Concierge
-              </NeonButton>
+              </div>
             </div>
 
             {/* Event Search Bar */}
-            <GlassCard className="p-4 sm:p-5 space-y-3 border-[#E2DDD2]">
+            <GlassCard className="p-3.5 sm:p-5 space-y-3 border-[#E2DDD2]">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#141413] flex items-center gap-1.5">
                   <Search className="w-3.5 h-3.5 text-[#065F46]" /> Find Your Next Live Experience
@@ -111,34 +116,34 @@ export function LandingPage({ onOpenCopilot }) {
                 <input
                   value={heroSearch}
                   onChange={(e) => setHeroSearch(e.target.value)}
-                  placeholder="Try Mumbai music, Bengaluru AI summit, or venue name..."
+                  placeholder="Mumbai music, Bengaluru AI summit, or venue..."
                   className="glass-input flex-1 rounded-xl px-4 py-2.5 text-sm"
                 />
-                <NeonButton type="submit" variant="emerald" size="md">
+                <NeonButton type="submit" variant="emerald" size="md" className="w-full sm:w-auto">
                   Search Shows
                 </NeonButton>
               </form>
-              <div className="flex flex-wrap items-center gap-2 pt-1 text-[11px]">
-                <span className="text-[#6B6B73] font-medium">Signature Cities:</span>
+              <div className="flex sm:flex-wrap items-center gap-2 pt-1 text-[11px] overflow-x-auto no-scrollbar pb-0.5">
+                <span className="text-[#6B6B73] font-medium shrink-0">Cities:</span>
                 {['Mumbai', 'Bengaluru', 'New Delhi', 'Hyderabad', 'Pune'].map((city) => (
                   <button
                     key={city}
                     type="button"
                     onClick={() => navigate(`/explore?q=${encodeURIComponent(city)}`)}
-                    className="px-2.5 py-1 rounded-full bg-[#FAF8F4] hover:bg-[#ECFDF5] border border-[#E2DDD2] hover:border-[#047857] text-[#141413] font-medium transition-colors cursor-pointer"
+                    className="shrink-0 px-3 py-1 rounded-full bg-[#FAF8F4] hover:bg-[#ECFDF5] border border-[#E2DDD2] hover:border-[#047857] text-[#141413] font-medium transition-colors cursor-pointer"
                   >
                     {city}
                   </button>
                 ))}
               </div>
-              <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                <span className="text-[#6B6B73] font-medium">Popular Formats:</span>
+              <div className="flex sm:flex-wrap items-center gap-2 text-[11px] overflow-x-auto no-scrollbar pb-0.5">
+                <span className="text-[#6B6B73] font-medium shrink-0">Formats:</span>
                 {['Music & Culture', 'AI & Tech', 'Design & Creative', 'Startup & VC'].map((topic) => (
                   <button
                     key={topic}
                     type="button"
                     onClick={() => navigate(`/explore?q=${encodeURIComponent(topic)}`)}
-                    className="px-2.5 py-1 rounded-full bg-white hover:bg-[#FFFBEB] border border-[#E2DDD2] hover:border-[#D97706] text-[#52525B] font-medium transition-colors cursor-pointer"
+                    className="shrink-0 px-3 py-1 rounded-full bg-white hover:bg-[#FFFBEB] border border-[#E2DDD2] hover:border-[#D97706] text-[#52525B] font-medium transition-colors cursor-pointer"
                   >
                     {topic}
                   </button>
@@ -149,39 +154,45 @@ export function LandingPage({ onOpenCopilot }) {
 
           {/* Right: Live Featured Ticket-Stub Spotlight Card */}
           <div className="lg:col-span-5">
-            {spotlightShow ? (
+            {featuredLoading ? (
+              <div className="bg-white border border-[#E4E4E7] rounded-3xl h-[380px] animate-pulse" />
+            ) : spotlightShow ? (
               <GlassCard className="overflow-hidden glass-elevated rounded-3xl">
-                <div className="relative h-64 overflow-hidden border-b border-[#E4E4E7]">
+                <div className="relative h-52 sm:h-64 overflow-hidden border-b border-[#E4E4E7] bg-[#EFECE4]">
                   <img
                     src={spotlightImg}
                     alt={spotlightShow.title}
+                    fetchPriority="high"
+                    decoding="async"
                     className="w-full h-full object-cover"
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/85 via-[#18181B]/25 to-transparent" />
-                  <div className="absolute top-4 right-4 flex items-center justify-end">
-                    <StatusBadge color="rose">{spotlightShow.status === 'live' ? 'Live Now' : 'Bookings Open'}</StatusBadge>
+                  <div className="absolute top-3.5 right-3.5 flex items-center justify-end">
+                    <StatusBadge color={spotlightLifecycle.isLive ? 'rose' : 'emerald'}>
+                      {spotlightLifecycle.isLive ? 'Live Now • Reg. Closed' : 'Registrations Open'}
+                    </StatusBadge>
                   </div>
-                  <div className="absolute bottom-4 left-5 right-5 space-y-1">
+                  <div className="absolute bottom-3.5 left-4 right-4 space-y-1">
                     <span className="inline-block text-[10px] font-bold uppercase tracking-wider px-2.5 py-0.5 rounded-md bg-white/90 text-[#065F46]">
                       {spotlightShow.category}
                     </span>
-                    <h3 className="text-xl font-extrabold text-white font-display leading-snug">{spotlightShow.title}</h3>
+                    <h3 className="text-lg sm:text-xl font-extrabold text-white font-display leading-snug">{spotlightShow.title}</h3>
                     <p className="text-xs text-white/90 flex items-center gap-1.5">
-                      <MapPin className="w-3.5 h-3.5 text-[#34D399]" />
-                      {spotlightShow.venue?.name} • {spotlightShow.venue?.city}
+                      <MapPin className="w-3.5 h-3.5 text-[#34D399] shrink-0" />
+                      <span className="truncate">{spotlightShow.venue?.name} • {spotlightShow.venue?.city}</span>
                     </p>
                   </div>
                 </div>
 
-                <div className="p-5 space-y-4">
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-center text-xs">
+                <div className="p-4 sm:p-5 space-y-4">
+                  <div className="grid grid-cols-3 gap-2 text-center text-xs">
                     {(spotlightShow.seatMap?.sections?.length
                       ? spotlightShow.seatMap.sections
                       : spotlightShow.ticketTiers || []
                     ).slice(0, 3).map((item) => (
-                      <div key={item.name} className="p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
-                        <p className="text-[#71717A] truncate text-[11px]">{item.name}</p>
-                        <p className="font-mono font-bold text-[#18181B] mt-0.5">
+                      <div key={item.name} className="p-2 sm:p-2.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] min-w-0">
+                        <p className="text-[#71717A] truncate text-[10px] sm:text-[11px]">{item.name}</p>
+                        <p className="font-mono font-bold text-[#18181B] mt-0.5 text-xs sm:text-sm truncate">
                           {item.price === 0 ? 'Free' : formatINR(item.price)}
                         </p>
                       </div>
@@ -203,7 +214,12 @@ export function LandingPage({ onOpenCopilot }) {
                         size="sm"
                         onClick={() => navigate(`/events/${spotlightShow._id}`)}
                       >
-                        <Ticket className="w-4 h-4" /> Reserve Seats &rarr;
+                        <Ticket className="w-4 h-4" />{' '}
+                        {spotlightLifecycle.canRegister
+                          ? 'Register Now →'
+                          : spotlightLifecycle.isLive
+                          ? 'Open Live Event →'
+                          : 'View Event →'}
                       </NeonButton>
                     )}
                   </div>
@@ -231,29 +247,29 @@ export function LandingPage({ onOpenCopilot }) {
       </section>
 
       {/* City Editions */}
-      <section className="max-w-[1400px] mx-auto px-4 sm:px-6 space-y-5">
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6 space-y-4 sm:space-y-5">
         <div className="flex flex-wrap items-end justify-between gap-3">
           <div>
             <p className="text-xs font-mono uppercase tracking-widest text-[#B45309] font-semibold">City Editions</p>
-            <h2 className="text-2xl sm:text-3xl font-bold text-[#141413] font-display mt-1">Signature Hubs Across India</h2>
+            <h2 className="text-xl sm:text-3xl font-bold text-[#141413] font-display mt-1">Signature Hubs Across India</h2>
           </div>
           <Link to="/explore" className="text-xs font-semibold text-[#065F46] hover:underline">
             Browse full directory →
           </Link>
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
           {collections.map((c) => (
             <button
               key={c.title}
               onClick={() => navigate(`/explore?q=${encodeURIComponent(c.query)}`)}
-              className="text-left bg-white border border-[#E6E2D8] glass-panel-hover rounded-2xl p-5 space-y-3 cursor-pointer"
+              className="text-left bg-white border border-[#E6E2D8] glass-panel-hover rounded-2xl p-3.5 sm:p-5 space-y-2.5 sm:space-y-3 cursor-pointer"
             >
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-[#ECFDF5] to-[#FEF3C7]/60 border border-[#A7F3D0] flex items-center justify-center text-[#065F46]">
-                <c.icon className="w-5 h-5" />
+              <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl bg-gradient-to-br from-[#ECFDF5] to-[#FEF3C7]/60 border border-[#A7F3D0] flex items-center justify-center text-[#065F46]">
+                <c.icon className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
               <div>
-                <h3 className="font-bold text-[#141413] font-display text-base">{c.title}</h3>
-                <p className="text-xs text-[#6B6B73] mt-1 leading-relaxed">{c.sub}</p>
+                <h3 className="font-bold text-[#141413] font-display text-sm sm:text-base leading-snug">{c.title}</h3>
+                <p className="text-[11px] sm:text-xs text-[#6B6B73] mt-1 leading-relaxed">{c.sub}</p>
               </div>
             </button>
           ))}
@@ -261,12 +277,12 @@ export function LandingPage({ onOpenCopilot }) {
       </section>
 
       {/* Featured Events */}
-      {featuredEvents.length > 0 && (
-        <section className="max-w-[1400px] mx-auto px-4 sm:px-6 space-y-6">
+      {(featuredLoading || featuredEvents.length > 0) && (
+        <section className="max-w-[1400px] mx-auto px-3 sm:px-6 space-y-5 sm:space-y-6">
           <div className="flex flex-wrap items-end justify-between gap-4">
             <div>
               <p className="text-xs font-mono uppercase tracking-widest text-[#B45309] font-semibold">Featured Events</p>
-              <h2 className="text-2xl sm:text-3xl font-bold text-[#141413] font-display mt-1">
+              <h2 className="text-xl sm:text-3xl font-bold text-[#141413] font-display mt-1">
                 Highlighted Summits &amp; Live Performances
               </h2>
             </div>
@@ -274,16 +290,24 @@ export function LandingPage({ onOpenCopilot }) {
               <NeonButton variant="glass" size="sm">View All Shows</NeonButton>
             </Link>
           </div>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-            {featuredEvents.map((ev) => (
-              <EventCard key={ev._id} event={ev} />
-            ))}
-          </div>
+          {featuredLoading ? (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+              {[1, 2, 3].map((n) => (
+                <div key={n} className="bg-white border border-[#E4E4E7] rounded-2xl h-80 animate-pulse" />
+              ))}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-5 sm:gap-6">
+              {featuredEvents.map((ev) => (
+                <EventCard key={ev._id} event={ev} />
+              ))}
+            </div>
+          )}
         </section>
       )}
 
       {/* Platform Highlights */}
-      <section className="max-w-[1400px] mx-auto px-4 sm:px-6 space-y-6">
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6 space-y-5 sm:space-y-6">
         <div>
           <h2 className="text-2xl sm:text-3xl font-bold text-[#141413] font-display">
             Crafted for Effortless Live Evenings

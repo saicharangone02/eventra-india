@@ -4,6 +4,8 @@ import { env } from '../config/env.js';
 import {
   register,
   partnerRegister,
+  sendRegistrationOtp,
+  verifyRegistrationOtp,
   resubmitKyc,
   getPartnerPlans,
   login,
@@ -44,6 +46,8 @@ const otpLimiter = rateLimit({
 
 router.get('/roles', getRolesMatrix);
 router.get('/plans', getPartnerPlans);
+router.post('/send-registration-otp', otpLimiter, sendRegistrationOtp);
+router.post('/verify-registration-otp', otpLimiter, verifyRegistrationOtp);
 router.post('/register', authLimiter, register);
 router.post('/partner-register', authLimiter, partnerRegister);
 router.post('/resubmit-kyc', protect, resubmitKyc);

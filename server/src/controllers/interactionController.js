@@ -4,6 +4,7 @@ import { Event } from '../models/Event.js';
 import { analyzeSentiment } from '../services/aiService.js';
 import { ROLES } from '../constants/roles.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
+import { getEventLifecycle, isEventLiveNow } from '../utils/eventLifecycle.js';
 
 export const listEventInteractions = asyncHandler(async (req, res) => {
   const { eventId } = req.params;
@@ -91,30 +92,29 @@ export const markAnswered = asyncHandler(async (req, res) => {
   res.json({ success: true, answered: item.answered });
 });
 
-function isEventInLiveShowtime(event) {
-  if (!event) return false;
-  if (['draft', 'completed', 'cancelled'].includes(event.status)) return false;
-  if (!event.startDate || !event.endDate) return false;
-  const now = Date.now();
-  return now >= new Date(event.startDate).getTime() && now <= new Date(event.endDate).getTime();
+function buildNonLivePollReason(lifecycle) {
+  if (lifecycle.phase === 'upcoming') {
+    return 'Live polls cannot be operated before the event start time.';
+  }
+  if (lifecycle.phase === 'cancelled') {
+    return 'Live polls are disabled because this event was cancelled.';
+  }
+  if (lifecycle.phase === 'draft') {
+    return 'Live polls are disabled while this event is a draft.';
+  }
+  return 'Live polls are closed because this event has already ended.';
 }
 
-function hasEventEnded(event) {
-  if (!event) return false;
-  if (['completed', 'cancelled'].includes(event.status)) return true;
-  if (!event.endDate) return false;
-  return Date.now() > new Date(event.endDate).getTime();
-}
+export async function closeEndedEventPolls(eventOrIo, maybeIo) {
+  // Supports both closeEndedEventPolls(event, io) and closeEndedEventPolls(io)
+  const isEventArg = eventOrIo && typeof eventOrIo === 'object' && '_id' in eventOrIo;
+  if (!isEventArg) {
+    return sweepExpiredEventPolls(eventOrIo || maybeIo);
+  }
+  const event = eventOrIo;
+  const io = maybeIo;
+  if (!event || isEventLiveNow(event)) return 0;
 
-function shouldPollsBeClosed(event) {
-  if (!event) return false;
-  if (['draft', 'completed', 'cancelled'].includes(event.status)) return true;
-  if (!event.endDate) return false;
-  return Date.now() > new Date(event.endDate).getTime();
-}
-
-export async function closeEndedEventPolls(event, io) {
-  if (!event || !shouldPollsBeClosed(event)) return 0;
   const result = await Poll.updateMany(
     { event: event._id, $or: [{ isActive: true }, { active: true }] },
     { $set: { isActive: false, active: false } }
@@ -126,13 +126,18 @@ export async function closeEndedEventPolls(event, io) {
 }
 
 export async function sweepExpiredEventPolls(io) {
-  const endedEvents = await Event.find({
-    $or: [{ endDate: { $lt: new Date() } }, { status: { $in: ['draft', 'completed', 'cancelled'] } }]
-  }).select('_id endDate status');
-  if (!endedEvents.length) return;
-  const endedIds = endedEvents.map((e) => e._id);
+  const now = new Date();
+  const nonLiveEvents = await Event.find({
+    $or: [
+      { endDate: { $lte: now } },
+      { startDate: { $gt: now } },
+      { status: { $in: ['draft', 'completed', 'cancelled'] } }
+    ]
+  }).select('_id');
+  if (!nonLiveEvents.length) return;
+  const nonLiveIds = nonLiveEvents.map((e) => e._id);
   const openPolls = await Poll.find({
-    event: { $in: endedIds },
+    event: { $in: nonLiveIds },
     $or: [{ isActive: true }, { active: true }]
   }).select('_id event');
   if (!openPolls.length) return;
@@ -154,12 +159,13 @@ export const listEventPolls = asyncHandler(async (req, res) => {
   const io = req.app.get('io');
   await closeEndedEventPolls(event, io);
 
-  const isLiveShow = isEventInLiveShowtime(event);
-  if (!isLiveShow) {
+  const lifecycle = getEventLifecycle(event);
+  if (!lifecycle.isLive) {
     return res.json({
       success: true,
       isLiveShow: false,
-      ended: hasEventEnded(event),
+      phase: lifecycle.phase,
+      ended: lifecycle.hasEnded,
       liveWindow: { startDate: event.startDate, endDate: event.endDate, status: event.status },
       polls: []
     });
@@ -169,6 +175,7 @@ export const listEventPolls = asyncHandler(async (req, res) => {
   res.json({
     success: true,
     isLiveShow: true,
+    phase: lifecycle.phase,
     ended: false,
     liveWindow: { startDate: event.startDate, endDate: event.endDate, status: event.status },
     polls
@@ -192,8 +199,9 @@ export const createEventPoll = asyncHandler(async (req, res) => {
   const io = req.app.get('io');
   await closeEndedEventPolls(event, io);
 
-  if (!isEventInLiveShowtime(event)) {
-    throw new ApiError(400, 'Live stage polls can only be launched and operated during active showtime hours (between start and end time).');
+  const lifecycle = getEventLifecycle(event);
+  if (!lifecycle.isLive) {
+    throw new ApiError(400, buildNonLivePollReason(lifecycle));
   }
 
   const poll = await Poll.create({
@@ -223,8 +231,9 @@ export const togglePollStatus = asyncHandler(async (req, res) => {
   const io = req.app.get('io');
   await closeEndedEventPolls(poll.event, io);
 
-  if (!isEventInLiveShowtime(poll.event)) {
-    throw new ApiError(400, 'Live stage polls auto-close when showtime ends and can only be operated while the event is live.');
+  const lifecycle = getEventLifecycle(poll.event);
+  if (!lifecycle.isLive) {
+    throw new ApiError(400, buildNonLivePollReason(lifecycle));
   }
 
   const nextState = !(poll.isActive ?? poll.active);
@@ -245,8 +254,9 @@ export const votePoll = asyncHandler(async (req, res) => {
   const io = req.app.get('io');
   await closeEndedEventPolls(poll.event, io);
 
-  if (!isEventInLiveShowtime(poll.event)) {
-    throw new ApiError(400, 'Voting is only open while this show is actively live.');
+  const lifecycle = getEventLifecycle(poll.event);
+  if (!lifecycle.isLive) {
+    throw new ApiError(400, buildNonLivePollReason(lifecycle));
   }
   if (poll.isActive === false || poll.active === false) {
     throw new ApiError(400, 'This live poll has been closed by the organizer.');

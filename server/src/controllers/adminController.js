@@ -13,7 +13,7 @@ import { getAIEngineStatus } from '../services/aiService.js';
 import { sendKycDecisionEmail, sendGroundStaffWelcomeEmail } from '../services/emailService.js';
 import { closeEndedEventPolls } from './interactionController.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { createSafeSearchRegex, ensureSixDigitPassword } from '../utils/security.js';
+import { createSafeSearchRegex, ensureMinLengthPassword } from '../utils/security.js';
 import { buildPartnerPlanSubdoc, findPlanForRole } from '../utils/partnerPlans.js';
 
 export const getPlatformOverview = asyncHandler(async (_req, res) => {
@@ -141,7 +141,7 @@ export const createUserByAdmin = asyncHandler(async (req, res) => {
     counterNotes = ''
   } = req.body;
   if (!name || !email) throw new ApiError(400, 'Name and email are required.');
-  ensureSixDigitPassword(password, ApiError);
+  ensureMinLengthPassword(password, ApiError);
   if (!ALL_ROLES.includes(role)) throw new ApiError(400, 'Invalid role specified.');
 
   const cleanEmail = email.toLowerCase().trim();

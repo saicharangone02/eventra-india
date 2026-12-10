@@ -19,7 +19,7 @@ import { CameraQRScanner } from '../components/events/CameraQRScanner.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
 import { VendorMessageDrawer } from '../components/vendors/VendorMessageDrawer.jsx';
 import { RevenueBarChart, CapacityRing, VelocityAreaChart } from '../components/charts/AnalyticsCharts.jsx';
-import { formatINR, EVENT_IMAGE_PRESETS, isEventLiveNow, readValidatedUploadFile } from '../utils/format.js';
+import { formatINR, EVENT_IMAGE_PRESETS, isEventLiveNow, getEventLifecycle, readValidatedUploadFile } from '../utils/format.js';
 import { downloadAnalyticsCSV, downloadAnalyticsPDF, downloadSowContractPDF, downloadTicketPDF } from '../utils/pdfGenerators.js';
 
 export function OrganizerDashboard() {
@@ -255,6 +255,17 @@ export function OrganizerDashboard() {
     if ((tab === 'checkin' || tab === 'guests') && selectedEventId) loadAttendees(selectedEventId);
     if (tab === 'polls' && selectedEventId) loadPolls(selectedEventId);
   }, [tab, selectedEventId, loadAttendees, loadPolls]);
+
+  useEffect(() => {
+    if (tab !== 'polls' || !selectedEventId) return undefined;
+    const liveCheckTimer = setInterval(() => {
+      const targetEv = events.find((e) => e._id === selectedEventId);
+      if (!isEventLiveNow(targetEv)) {
+        setPolls([]);
+      }
+    }, 10000);
+    return () => clearInterval(liveCheckTimer);
+  }, [tab, selectedEventId, events]);
 
   useEffect(() => {
     if (!socket || !selectedEventId) return;
@@ -935,7 +946,7 @@ export function OrganizerDashboard() {
       )}
 
       {/* KPIs */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard icon={DollarSign} label="Gross Ticket Revenue" value={formatINR(summary.totalRevenue || 0)} subtext="Across active events" accent="emerald" />
         <StatCard icon={Ticket} label="Passes Issued" value={summary.totalTicketsSold || 0} subtext={`of ${summary.totalCapacity || 0} capacity`} accent="cyan" />
         <StatCard icon={TrendingUp} label="Avg Occupancy" value={`${summary.avgFillRate || 0}%`} subtext="Portfolio fill rate" accent="violet" />
@@ -1359,7 +1370,7 @@ export function OrganizerDashboard() {
 
       {/* TAB 2C: ORGANIZER-ID BULK TICKET BOOKING ENGINE */}
       {tab === 'bulk' && (() => {
-        const activeBulkEvents = events.filter((ev) => !['cancelled', 'completed'].includes(ev.status));
+        const activeBulkEvents = events.filter((ev) => getEventLifecycle(ev).canRegister);
         const bulkEvent = activeBulkEvents.find((ev) => ev._id === bulkForm.eventId) || activeBulkEvents[0];
         const bulkTier = (bulkEvent?.ticketTiers || []).find((t) => t._id === bulkForm.tierId) || bulkEvent?.ticketTiers?.[0];
         const tierRemaining = bulkTier ? Math.max(0, (bulkTier.capacity || 0) - (bulkTier.sold || 0)) : 0;
@@ -2705,11 +2716,10 @@ export function OrganizerDashboard() {
               <input required type="email" value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder="staff.name@eventra.in" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
               <PasswordInput
                 required
-                sixDigitOnly
                 autoComplete="new-password"
                 value={staffForm.password}
                 onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
-                placeholder="6-digit PIN"
+                placeholder="Min 6 characters"
               />
               <input value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} placeholder="Phone (+91 ...)" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
             </div>
@@ -2805,14 +2815,13 @@ export function OrganizerDashboard() {
 
             {mailStaffForm.resetPassword && (
               <div>
-                <label className="font-semibold text-[#18181B] block mb-1">Custom 6-Digit PIN (Optional)</label>
+                <label className="font-semibold text-[#18181B] block mb-1">Custom Password (Optional, min 6 chars)</label>
                 <PasswordInput
                   required={false}
-                  sixDigitOnly
                   autoComplete="new-password"
                   value={mailStaffForm.temporaryPassword}
                   onChange={(e) => setMailStaffForm((f) => ({ ...f, temporaryPassword: e.target.value }))}
-                  placeholder="Blank = auto-generate 6-digit PIN"
+                  placeholder="Blank = auto-generate temporary password"
                 />
               </div>
             )}

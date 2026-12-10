@@ -149,14 +149,13 @@ export function ForgotPasswordModal({
             <span>Code verified for <strong>{email}</strong>. Previous password will be disabled immediately after saving.</span>
           </div>
           <div>
-            <label className="text-xs font-semibold text-[#141413] block mb-1.5">New 6-Digit Password PIN *</label>
+            <label className="text-xs font-semibold text-[#141413] block mb-1.5">New Password (Min 6 characters) *</label>
             <PasswordInput
               required
-              sixDigitOnly
               autoComplete="new-password"
               value={newPassword}
               onChange={(e) => setNewPassword(e.target.value)}
-              placeholder="Enter 6-digit numeric PIN"
+              placeholder="Min 6 chars (letters, numbers, symbols)"
             />
           </div>
           <NeonButton type="submit" variant="cyan" className="w-full" disabled={busy}>

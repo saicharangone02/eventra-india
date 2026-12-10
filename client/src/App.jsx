@@ -70,7 +70,7 @@ function AppShell() {
   }, []);
 
   return (
-    <div className="min-h-screen flex flex-col relative">
+    <div className="min-h-screen flex flex-col relative pb-16 md:pb-0">
       <AuroraBackground />
       <GlassNavbar
         onOpenCopilot={() => setCopilotOpen(true)}

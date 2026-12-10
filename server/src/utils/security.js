@@ -52,14 +52,18 @@ export function resolveSafeStoragePath(rootDir, unsafeKey) {
 }
 
 /**
- * Validates that newly created or reset passwords strictly use a 6-digit numeric PIN.
+ * Validates that newly created or reset passwords have at least 6 characters
+ * (letters, numbers, and special characters allowed).
  */
-export function isSixDigitPassword(value) {
-  return /^\d{6}$/.test(String(value ?? ''));
+export function isValidMinPassword(value, minLen = 6, maxLen = 128) {
+  return typeof value === 'string' && value.length >= minLen && value.length <= maxLen;
 }
 
-export function ensureSixDigitPassword(value, ApiErrorClass) {
-  if (!isSixDigitPassword(value)) {
-    throw new ApiErrorClass(400, 'Password must be a mandatory 6-digit numeric PIN (e.g., 482910).');
+export function ensureMinLengthPassword(value, ApiErrorClass, minLen = 6) {
+  if (!isValidMinPassword(value, minLen)) {
+    throw new ApiErrorClass(
+      400,
+      `Password must be at least ${minLen} characters long (letters, numbers, or special characters allowed).`
+    );
   }
 }

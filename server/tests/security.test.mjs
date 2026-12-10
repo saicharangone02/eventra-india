@@ -7,8 +7,8 @@ import {
   escapeRegex,
   createSafeSearchRegex,
   resolveSafeStoragePath,
-  isSixDigitPassword,
-  ensureSixDigitPassword
+  isValidMinPassword,
+  ensureMinLengthPassword
 } from '../src/utils/security.js';
 import { ApiError } from '../src/middleware/errorHandler.js';
 import { signQrPayload, verifyQrPayload } from '../src/services/qrService.js';
@@ -32,6 +32,16 @@ import {
   normalizeBulkDelegates
 } from '../src/utils/bulkTicketHelper.js';
 import { generateOrganizerId } from '../src/models/User.js';
+import {
+  getEventLifecycle,
+  isEventLiveNow,
+  hasEventEnded,
+  assertEventOpenForRegistration
+} from '../src/utils/eventLifecycle.js';
+import {
+  generateEmailVerificationToken,
+  verifyEmailVerificationToken
+} from '../src/services/tokenService.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -222,12 +232,13 @@ test('partnerPlans enforces privileges and charges only remaining differential a
   );
 });
 
-test('6-digit mandatory password validator enforces exactly 6 numeric digits', () => {
-  assert.equal(isSixDigitPassword('482910'), true);
-  assert.equal(isSixDigitPassword('000001'), true);
-  for (const bad of ['12345', '1234567', 'abc123', 'Pass#2026', '', null, undefined]) {
-    assert.equal(isSixDigitPassword(bad), false, `Must reject ${bad}`);
-    assert.throws(() => ensureSixDigitPassword(bad, ApiError), /6-digit/);
+test('minimum 6-character password validator allows letters, numbers, and special characters', () => {
+  assert.equal(isValidMinPassword('482910'), true);
+  assert.equal(isValidMinPassword('Pass@123!'), true);
+  assert.equal(isValidMinPassword('abc#99'), true);
+  for (const bad of ['12345', 'a@1b!', 'short', '', null, undefined]) {
+    assert.equal(isValidMinPassword(bad), false, `Must reject ${bad}`);
+    assert.throws(() => ensureMinLengthPassword(bad, ApiError), /at least 6 characters/);
   }
 });
 
@@ -358,4 +369,64 @@ test('bulkTicketHelper verifies Organizer ID ownership, pricing, UPI cap, and de
   assert.equal(roster[0].email, 'aarav@acme.in');
   assert.equal(roster[1].fullName, 'Acme India #2');
   assert.equal(roster[2].phone, '+91 9820011111');
+});
+
+test('eventLifecycle strictly separates upcoming registration, live-only polls, and ended expiration states', () => {
+  const now = Date.now();
+  const upcoming = {
+    status: 'published',
+    startDate: new Date(now + 3600_000),
+    endDate: new Date(now + 7200_000)
+  };
+  const live = {
+    status: 'published',
+    startDate: new Date(now - 1800_000),
+    endDate: new Date(now + 1800_000)
+  };
+  const ended = {
+    status: 'live',
+    startDate: new Date(now - 7200_000),
+    endDate: new Date(now)
+  };
+  const cancelled = {
+    status: 'cancelled',
+    startDate: new Date(now - 1800_000),
+    endDate: new Date(now + 1800_000)
+  };
+  const draft = {
+    status: 'draft',
+    startDate: new Date(now - 1800_000),
+    endDate: new Date(now + 1800_000)
+  };
+
+  assert.equal(getEventLifecycle(upcoming, now).canRegister, true);
+  assert.equal(isEventLiveNow(upcoming, now), false);
+  assert.equal(hasEventEnded(upcoming, now), false);
+  assert.doesNotThrow(() => assertEventOpenForRegistration(upcoming, ApiError, now));
+
+  assert.equal(getEventLifecycle(live, now).phase, 'live');
+  assert.equal(getEventLifecycle(live, now).canRegister, false);
+  assert.equal(isEventLiveNow(live, now), true);
+  assert.throws(() => assertEventOpenForRegistration(live, ApiError, now), /already started/);
+
+  assert.equal(getEventLifecycle(ended, now).phase, 'ended');
+  assert.equal(hasEventEnded(ended, now), true);
+  assert.equal(isEventLiveNow(ended, now), false);
+  assert.throws(() => assertEventOpenForRegistration(ended, ApiError, now), /already ended/);
+
+  assert.equal(isEventLiveNow(cancelled, now), false);
+  assert.throws(() => assertEventOpenForRegistration(cancelled, ApiError, now), /cancelled/);
+
+  assert.equal(isEventLiveNow(draft, now), false);
+  assert.throws(() => assertEventOpenForRegistration(draft, ApiError, now), /draft/);
+});
+
+test('registration email verification token enforces exact email and rejects wrong email or tampered token', () => {
+  const tok = generateEmailVerificationToken('Riya@Eventra.in', 'organizer');
+  const decoded = verifyEmailVerificationToken(tok, 'riya@eventra.in');
+  assert.equal(decoded.email, 'riya@eventra.in');
+  assert.equal(decoded.type, 'registration_email_verified');
+
+  assert.throws(() => verifyEmailVerificationToken(tok, 'attacker@eventra.in'));
+  assert.throws(() => verifyEmailVerificationToken(`${tok}tamper`, 'riya@eventra.in'));
 });

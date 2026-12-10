@@ -95,7 +95,7 @@ export function AttendeeDashboard() {
         </Link>
       }
     >
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard icon={Ticket} label="Active Passes" value={activePasses.length} subtext="Ready for QR entry" accent="cyan" />
         <StatCard icon={QrCode} label="Checked In" value={checkedIn.length} subtext="Verified attendance" accent="emerald" />
         <StatCard icon={Users} label="Peer Matches" value={matches.length} subtext="Based on skills & interests" accent="violet" />
@@ -183,7 +183,7 @@ export function AttendeeDashboard() {
                             {formatAmount(t.refundAmount ?? t.totalPaid)}
                           </span>
                         </div>
-                        <div className="grid grid-cols-4 gap-1.5 text-[10px] font-medium">
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 text-[10px] font-medium">
                           {[
                             { label: 'Cancelled', done: true },
                             { label: 'Seats Freed', done: true },

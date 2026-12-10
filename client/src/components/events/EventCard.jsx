@@ -3,12 +3,14 @@ import { Link } from 'react-router-dom';
 import { Calendar, MapPin, Users, Bookmark, ArrowUpRight, Armchair, Flame } from 'lucide-react';
 import { GlassCard, StatusBadge } from '../ui/GlassUI.jsx';
 import { useAuth } from '../../context/AuthContext.jsx';
-import { formatINR, isEventLiveNow } from '../../utils/format.js';
+import { formatINR, getEventLifecycle } from '../../utils/format.js';
 
 export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) {
   const { user, isAuthenticated } = useAuth();
-  const isLive = isEventLiveNow(event);
-  const isEnded = ['completed', 'cancelled'].includes(event.status) || Boolean(event.endDate && new Date(event.endDate).getTime() < Date.now());
+  const lifecycle = getEventLifecycle(event);
+  const isLive = lifecycle.isLive;
+  const isEnded = lifecycle.hasEnded;
+  const canRegister = lifecycle.canRegister;
   const tiers = event.ticketTiers || [];
   const minPrice = tiers.length ? Math.min(...tiers.map((t) => t.price)) : 0;
   const totalCap = tiers.reduce((s, t) => s + t.capacity, 0) || 1;
@@ -30,10 +32,12 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
 
   return (
     <GlassCard hover className="flex flex-col overflow-hidden group rounded-2xl">
-      <div className="relative h-48 overflow-hidden border-b border-[#E4E4E7]">
+      <div className="relative h-44 sm:h-48 overflow-hidden border-b border-[#E4E4E7] bg-[#EFECE4]">
         <img
           src={imgSrc}
           alt={event.title}
+          loading="lazy"
+          decoding="async"
           className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
         />
         <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/80 via-[#18181B]/15 to-transparent" />
@@ -46,8 +50,15 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
                 <Armchair className="w-3 h-3" /> Reserved Seats
               </StatusBadge>
             )}
-            {isLive && <StatusBadge color="rose">{isAuthenticated ? 'Live • Polls Open' : 'Live Now'}</StatusBadge>}
-            {!isLive && isEnded && <StatusBadge color="slate">Ended</StatusBadge>}
+            {isLive && (
+              <StatusBadge color="rose">
+                {isAuthenticated ? 'Live • Reg. Closed' : 'Live Now'}
+              </StatusBadge>
+            )}
+            {canRegister && (
+              <StatusBadge color="emerald">Registrations Open</StatusBadge>
+            )}
+            {!isLive && isEnded && <StatusBadge color="slate">{lifecycle.phase === 'cancelled' ? 'Cancelled' : 'Ended'}</StatusBadge>}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -139,16 +150,16 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
           {/* Ticket-Stub Perforated Booking Footer */}
           <div className="pt-3.5 border-t border-dashed border-[#D8D3C6] flex items-center justify-between gap-3">
             <div>
-              <span className="text-[10px] uppercase tracking-wider font-semibold text-[#71717A] block">Pass Starts At</span>
+              <span className="text-[10px] uppercase tracking-wider font-semibold text-[#71717A] block">Registration Fee</span>
               <span className="text-lg font-extrabold text-[#18181B] font-mono tabular-nums">
-                {minPrice === 0 ? 'Free Entry' : formatINR(minPrice)}
+                {minPrice === 0 ? 'Free RSVP' : formatINR(minPrice)}
               </span>
             </div>
             <Link
               to={`/events/${event._id}`}
               className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-xl bg-gradient-to-b from-[#047857] to-[#065F46] hover:from-[#059669] hover:to-[#047857] text-xs font-semibold text-white shadow-xs transition-all"
             >
-              {user?.role === 'vendor' || isEnded ? 'View Show' : 'Book Seats'} <ArrowUpRight className="w-3.5 h-3.5" />
+              {user?.role === 'vendor' || !canRegister ? (isLive ? 'View Live Event' : 'View Event') : 'Register'} <ArrowUpRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </div>

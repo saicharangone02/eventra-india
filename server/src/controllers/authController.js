@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { User, ensureOrganizerId } from '../models/User.js';
+import { RegistrationOtp } from '../models/RegistrationOtp.js';
 import { DocumentRecord } from '../models/DocumentRecord.js';
 import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
@@ -10,9 +11,12 @@ import { env } from '../config/env.js';
 import {
   generateAccessToken,
   generateRefreshToken,
-  verifyRefreshToken
+  verifyRefreshToken,
+  generateEmailVerificationToken,
+  verifyEmailVerificationToken
 } from '../services/tokenService.js';
 import {
+  sendRegistrationOtpEmail,
   sendPasswordResetOtpEmail,
   sendPasswordResetSuccessEmail,
   getEmailProviderStatus
@@ -27,7 +31,7 @@ import {
   generatePresignedS3DownloadUrl
 } from '../services/documentStorageService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { safeEqualStrings, ensureSixDigitPassword } from '../utils/security.js';
+import { safeEqualStrings, ensureMinLengthPassword } from '../utils/security.js';
 import { findPlanForRole, buildPartnerPlanSubdoc, getEffectivePartnerPrivileges } from '../utils/partnerPlans.js';
 
 async function syncKycDocumentRecords(targetUser) {
@@ -71,26 +75,170 @@ async function syncKycDocumentRecords(targetUser) {
   }
 }
 
-export const register = asyncHandler(async (req, res) => {
-  const { name, email, password, role = ROLES.ATTENDEE, title = '', organization = '', interests = [], skills = [] } = req.body;
-
-  if (!name || !email || !password) {
-    throw new ApiError(400, 'Name, email, and 6-digit password are required.');
+async function verifyRegistrationOtpRecord(cleanEmail, otp) {
+  const record = await RegistrationOtp.findOne({ email: cleanEmail });
+  if (!record) {
+    throw new ApiError(400, 'No active email verification code found. Please request an OTP first.');
   }
-  ensureSixDigitPassword(password, ApiError);
-  if (role && role !== ROLES.ATTENDEE) {
-    throw new ApiError(403, 'Organizer and Vendor registrations require business KYC documents via the Partner Application portal.');
+  if ((record.attempts || 0) >= 5) {
+    throw new ApiError(429, 'Too many invalid verification attempts. Please request a new OTP.');
+  }
+  if (record.expiresAt.getTime() < Date.now()) {
+    throw new ApiError(400, 'Email verification OTP has expired. Please request a new code.');
+  }
+  const candidateHash = crypto.createHash('sha256').update(String(otp || '').trim()).digest('hex');
+  if (!safeEqualStrings(candidateHash, record.otpHash)) {
+    const nextAttempts = (record.attempts || 0) + 1;
+    record.attempts = nextAttempts;
+    if (nextAttempts >= 5) {
+      record.expiresAt = new Date(Date.now() + 60 * 1000);
+    }
+    await record.save();
+    throw new ApiError(
+      nextAttempts >= 5 ? 429 : 400,
+      nextAttempts >= 5
+        ? 'Too many invalid verification attempts. Please request a new OTP.'
+        : 'Invalid email verification code.'
+    );
+  }
+  record.verified = true;
+  await record.save();
+  return record;
+}
+
+async function assertRegistrationEmailVerified({ email, verificationToken = '', otp = '' }) {
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  if (verificationToken) {
+    try {
+      verifyEmailVerificationToken(verificationToken, cleanEmail);
+      return;
+    } catch {
+      throw new ApiError(400, 'Email verification session expired or invalid. Please verify your email OTP again.');
+    }
+  }
+  if (otp && String(otp).trim()) {
+    await verifyRegistrationOtpRecord(cleanEmail, otp);
+    return;
+  }
+  throw new ApiError(400, 'Email OTP verification is required to complete registration.');
+}
+
+export const sendRegistrationOtp = asyncHandler(async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  const name = String(req.body?.name || '').trim();
+  const role = String(req.body?.role || 'attendee').trim();
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+    throw new ApiError(400, 'Please enter a valid email address for OTP verification.');
   }
 
-  const safeRole = ROLES.ATTENDEE;
-  const existing = await User.findOne({ email: email.toLowerCase().trim() });
+  const existing = await User.findOne({ email: cleanEmail }).select('_id');
+  if (existing) {
+    throw new ApiError(409, 'An account with this email already exists. Please sign in instead.');
+  }
+
+  const otp = String(crypto.randomInt(100000, 1000000));
+  const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+  const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
+
+  await RegistrationOtp.findOneAndUpdate(
+    { email: cleanEmail },
+    {
+      $set: {
+        email: cleanEmail,
+        name,
+        role,
+        otpHash,
+        attempts: 0,
+        verified: false,
+        expiresAt
+      }
+    },
+    { upsert: true, new: true }
+  );
+
+  const accountType =
+    role === ROLES.ORGANIZER ? 'Organizer' : role === ROLES.VENDOR ? 'Vendor' : 'Member';
+  const delivery = await sendRegistrationOtpEmail({
+    to: cleanEmail,
+    name,
+    otp,
+    accountType
+  });
+
+  if (!delivery.sent && env.nodeEnv === 'production') {
+    throw new ApiError(502, `Unable to deliver verification email: ${delivery.error || 'SMTP delivery failed'}`);
+  }
+
+  res.json({
+    success: true,
+    message:
+      delivery.mode === 'smtp_live'
+        ? `A 6-digit verification OTP has been sent to ${cleanEmail}.`
+        : `6-digit verification OTP generated for ${cleanEmail} (local preview active because SMTP is unconfigured).`,
+    emailMode: delivery.mode,
+    ...(delivery.mode === 'local_preview' && env.nodeEnv !== 'production' ? { devPreviewOtp: otp } : {})
+  });
+});
+
+export const verifyRegistrationOtp = asyncHandler(async (req, res) => {
+  const cleanEmail = String(req.body?.email || '').toLowerCase().trim();
+  const otp = String(req.body?.otp || '').trim();
+
+  if (!cleanEmail || !otp) {
+    throw new ApiError(400, 'Email and 6-digit OTP verification code are required.');
+  }
+
+  const existing = await User.findOne({ email: cleanEmail }).select('_id');
   if (existing) {
     throw new ApiError(409, 'An account with this email already exists.');
   }
 
+  const record = await verifyRegistrationOtpRecord(cleanEmail, otp);
+  const verificationToken = generateEmailVerificationToken(cleanEmail, record.role || 'registration');
+
+  res.json({
+    success: true,
+    verified: true,
+    verificationToken,
+    message: 'Email verified cleanly.'
+  });
+});
+
+export const register = asyncHandler(async (req, res) => {
+  const {
+    name,
+    email,
+    password,
+    role = ROLES.ATTENDEE,
+    title = '',
+    organization = '',
+    interests = [],
+    skills = [],
+    verificationToken = '',
+    otp = ''
+  } = req.body;
+
+  if (!name || !email || !password) {
+    throw new ApiError(400, 'Name, email, and password (minimum 6 characters) are required.');
+  }
+  ensureMinLengthPassword(password, ApiError);
+  if (role && role !== ROLES.ATTENDEE) {
+    throw new ApiError(403, 'Organizer and Vendor registrations require business KYC documents via the Partner Application portal.');
+  }
+
+  const cleanEmail = email.toLowerCase().trim();
+  const safeRole = ROLES.ATTENDEE;
+  const existing = await User.findOne({ email: cleanEmail });
+  if (existing) {
+    throw new ApiError(409, 'An account with this email already exists.');
+  }
+
+  await assertRegistrationEmailVerified({ email: cleanEmail, verificationToken, otp });
+
   const user = new User({
     name: name.trim(),
-    email: email.toLowerCase().trim(),
+    email: cleanEmail,
     password,
     role: safeRole,
     verificationStatus: 'not_required',
@@ -105,6 +253,7 @@ export const register = asyncHandler(async (req, res) => {
   user.refreshTokens = [refreshToken];
   user.lastLoginAt = new Date();
   await user.save();
+  await RegistrationOtp.deleteOne({ email: cleanEmail }).catch(() => {});
 
   await Notification.create({
     user: user._id,
@@ -273,16 +422,18 @@ export const partnerRegister = asyncHandler(async (req, res) => {
     bio = '',
     planKey = '',
     bankDetails = {},
-    kycDocuments = []
+    kycDocuments = [],
+    verificationToken = '',
+    otp = ''
   } = req.body;
 
   if (![ROLES.ORGANIZER, ROLES.VENDOR].includes(role)) {
     throw new ApiError(400, 'Partner registration must select either Organizer or Vendor track.');
   }
   if (!name || !email || !password || !organization) {
-    throw new ApiError(400, 'Contact name, work email, 6-digit password, and company/shop name are required.');
+    throw new ApiError(400, 'Contact name, work email, password (min 6 chars), and company/shop name are required.');
   }
-  ensureSixDigitPassword(password, ApiError);
+  ensureMinLengthPassword(password, ApiError);
 
   const validDocs = (Array.isArray(kycDocuments) ? kycDocuments : []).filter(
     (d) => d.docType && d.docNumber && String(d.docNumber).trim().length >= 4
@@ -293,6 +444,8 @@ export const partnerRegister = asyncHandler(async (req, res) => {
   if (existing) {
     throw new ApiError(409, 'An account with this email already exists.');
   }
+
+  await assertRegistrationEmailVerified({ email: cleanEmail, verificationToken, otp });
 
   const config = await getSingletonConfig();
   const selectedPlan = findPlanForRole(config, role, planKey);
@@ -354,6 +507,7 @@ export const partnerRegister = asyncHandler(async (req, res) => {
   user.refreshTokens = [refreshToken];
   user.lastLoginAt = new Date();
   await user.save();
+  await RegistrationOtp.deleteOne({ email: cleanEmail }).catch(() => {});
   await syncKycDocumentRecords(user);
 
   const requiresPlanPayment = initialPartnerPlan?.status === 'pending_payment';
@@ -654,7 +808,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
   if (!email || !otp) {
     throw new ApiError(400, 'Email and 6-digit verification code are required.');
   }
-  ensureSixDigitPassword(newPassword, ApiError);
+  ensureMinLengthPassword(newPassword, ApiError);
 
   const user = await User.findOne({ email }).select('+password +resetPasswordOtpHash +resetPasswordOtpExpires +resetPasswordOtpAttempts +refreshTokens');
   if (!user || !user.resetPasswordOtpHash || !user.resetPasswordOtpExpires) {

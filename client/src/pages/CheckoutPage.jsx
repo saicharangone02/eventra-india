@@ -12,7 +12,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { SeatMapPicker } from '../components/events/SeatMapPicker.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
-import { formatINR } from '../utils/format.js';
+import { formatINR, getEventLifecycle } from '../utils/format.js';
 import { downloadTicketPDF, downloadTaxInvoicePDF } from '../utils/pdfGenerators.js';
 
 export function CheckoutPage() {
@@ -310,17 +310,42 @@ export function CheckoutPage() {
   }
   if (!event) return null;
 
+  const lifecycle = getEventLifecycle(event);
+  if (!receipt && !lifecycle.canRegister) {
+    return (
+      <div className="max-w-xl mx-auto px-4 py-12 sm:py-16">
+        <GlassCard className="p-6 sm:p-8 text-center space-y-4">
+          <StatusBadge color={lifecycle.isLive ? 'rose' : 'slate'}>
+            {lifecycle.isLive ? 'Event Started • Registration Closed' : lifecycle.phase === 'cancelled' ? 'Cancelled' : 'Registration Closed'}
+          </StatusBadge>
+          <h1 className="text-xl sm:text-2xl font-bold text-[#18181B] font-display">{event.title}</h1>
+          <p className="text-sm text-[#71717A]">
+            {lifecycle.registrationClosedReason || 'New registrations are no longer accepted for this event.'}
+          </p>
+          <div className="pt-2 flex flex-wrap justify-center gap-3">
+            <Link to={`/events/${event._id}`}>
+              <NeonButton variant="emerald">View Event Details</NeonButton>
+            </Link>
+            <Link to="/explore">
+              <NeonButton variant="glass">Browse Upcoming Events</NeonButton>
+            </Link>
+          </div>
+        </GlassCard>
+      </div>
+    );
+  }
+
   if (receipt) {
     const { payment, ticket } = receipt;
     return (
       <div className="max-w-3xl mx-auto px-4 py-10 space-y-6">
-        <GlassCard className="p-8 border-[#A7F3D0] space-y-6">
+        <GlassCard className="p-6 sm:p-8 border-[#A7F3D0] space-y-6">
           <div className="text-center space-y-2">
             <div className="w-14 h-14 rounded-full bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-center mx-auto">
               <CheckCircle2 className="w-8 h-8 text-[#065F46]" />
             </div>
-            <StatusBadge color="emerald">Payment Settled • {payment.transactionId}</StatusBadge>
-            <h1 className="text-3xl font-bold text-[#18181B] font-display pt-1">Booking Confirmation &amp; Receipt</h1>
+            <StatusBadge color="emerald">Registration Confirmed • {payment.transactionId}</StatusBadge>
+            <h1 className="text-2xl sm:text-3xl font-bold text-[#18181B] font-display pt-1">Registration Confirmation &amp; Receipt</h1>
             <p className="text-sm text-[#71717A]">{event.title}</p>
           </div>
 
@@ -350,8 +375,8 @@ export function CheckoutPage() {
               </div>
             </div>
 
-            <div className="p-4 rounded-2xl bg-white border border-[#E4E4E7] shrink-0">
-              <QRCodeSVG value={ticket.qrPayload || ticket.ticketCode} size={146} />
+            <div className="p-4 rounded-2xl qr-surface bg-white border border-[#E4E4E7] shrink-0">
+              <QRCodeSVG value={ticket.qrPayload || ticket.ticketCode} size={146} bgColor="#FFFFFF" fgColor="#18181B" />
             </div>
           </div>
 
@@ -366,7 +391,7 @@ export function CheckoutPage() {
               <Printer className="w-4 h-4" /> Print
             </NeonButton>
             <Link to="/dashboard">
-              <NeonButton variant="glass"><Ticket className="w-4 h-4" /> Ticket Wallet</NeonButton>
+              <NeonButton variant="glass"><Ticket className="w-4 h-4" /> My Registrations</NeonButton>
             </Link>
           </div>
         </GlassCard>
@@ -378,36 +403,36 @@ export function CheckoutPage() {
   const secs = String(holdSeconds % 60).padStart(2, '0');
 
   return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8 space-y-6">
-      <div className="bg-white border border-[#E4E4E7] rounded-2xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4">
-        <div className="flex items-center gap-3.5">
-          <Link to={`/events/${event._id}`} className="p-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#18181B]">
+    <div className="max-w-[1400px] mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-4 sm:space-y-6">
+      <div className="bg-white border border-[#E4E4E7] rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3.5 sm:gap-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <Link to={`/events/${event._id}`} className="p-2.5 rounded-xl bg-[#FAF9F6] hover:bg-[#F4F4F5] border border-[#E4E4E7] text-[#18181B] shrink-0">
             <ArrowLeft className="w-4 h-4" />
           </Link>
           {event.coverImage && (
-            <img src={event.coverImage} alt={event.title} className="hidden sm:block w-16 h-12 rounded-xl object-cover border border-[#E4E4E7]" />
+            <img src={event.coverImage} alt={event.title} className="hidden sm:block w-16 h-12 rounded-xl object-cover border border-[#E4E4E7] shrink-0" />
           )}
-          <div>
-            <StatusBadge color="emerald">Instant Confirmation • Max 4 Seats Per User</StatusBadge>
-            <h1 className="text-lg sm:text-2xl font-bold text-[#18181B] font-display mt-1">{event.title}</h1>
+          <div className="min-w-0">
+            <StatusBadge color="emerald">Event Registration • Max 4 Slots Per User</StatusBadge>
+            <h1 className="text-base sm:text-2xl font-bold text-[#18181B] font-display mt-1 leading-snug">{event.title}</h1>
           </div>
         </div>
 
         {event.seatMap?.enabled && (
-          <div className="flex p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+          <div className="grid grid-cols-2 sm:flex p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] w-full sm:w-auto shrink-0">
             <button
               type="button"
               onClick={() => setBookingMode('seats')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold cursor-pointer flex items-center justify-center gap-1.5 ${
                 bookingMode === 'seats' ? 'bg-[#065F46] text-white' : 'text-[#71717A]'
               }`}
             >
-              <Armchair className="w-3.5 h-3.5 inline mr-1" /> Venue Seats
+              <Armchair className="w-3.5 h-3.5" /> Venue Seats
             </button>
             <button
               type="button"
               onClick={() => setBookingMode('tier')}
-              className={`px-3.5 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${
+              className={`px-3.5 py-2 sm:py-1.5 rounded-lg text-xs font-semibold cursor-pointer text-center ${
                 bookingMode === 'tier' ? 'bg-[#065F46] text-white' : 'text-[#71717A]'
               }`}
             >
@@ -417,8 +442,8 @@ export function CheckoutPage() {
         )}
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <GlassCard className="lg:col-span-7 p-6 space-y-5">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
+        <GlassCard className="lg:col-span-7 p-4 sm:p-6 space-y-5">
           {isSeatCheckout ? (
             <>
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -548,7 +573,7 @@ export function CheckoutPage() {
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
                       <div>
                         <label className="font-semibold text-[#18181B] block mb-1">Meal Preference</label>
                         <select
@@ -822,10 +847,12 @@ export function CheckoutPage() {
             >
               <ShieldCheck className="w-4 h-4" />
               {seatQuota.remaining === 0
-                ? 'Maximum 4 Seats Reached for This Event'
+                ? 'Maximum 4 Slots Reached for This Event'
                 : processing
-                ? 'Locking Seats & Opening Checkout...'
-                : `Pay ${formatINR(grandTotal)}`}
+                ? 'Holding Slots & Preparing Registration...'
+                : grandTotal === 0
+                ? 'Complete Free Registration'
+                : `Complete Registration • ${formatINR(grandTotal)}`}
             </NeonButton>
           </form>
         </GlassCard>

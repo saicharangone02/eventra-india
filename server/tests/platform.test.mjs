@@ -146,7 +146,16 @@ before(async () => {
     startDate: new Date(now + 5 * 24 * 3600 * 1000),
     endDate: new Date(now + 5 * 24 * 3600 * 1000 + 3 * 3600 * 1000),
     venue: { name: 'Jio World Convention Centre', city: 'Mumbai', country: 'India' },
-    ticketTiers: [{ name: 'Silver Circle', price: 2499, capacity: 150, sold: 0 }]
+    ticketTiers: [{ name: 'Silver Circle', price: 2499, capacity: 150, sold: 0 }],
+    seatMap: {
+      enabled: true,
+      stageLabel: 'MAIN CONCERT STAGE',
+      layoutType: 'theater',
+      sections: [
+        { name: 'Silver Circle', tierName: 'Silver Circle', color: 'cyan', price: 2499, rowLabels: ['A', 'B'], seatsPerRow: 10 }
+      ],
+      bookedSeats: []
+    }
   });
 
   await Poll.create({
@@ -239,6 +248,24 @@ test('Live stage polls isolate by eventId, require login, stay hidden off-air, a
     body: { question: 'Off-air test?', options: ['A', 'B'] }
   });
   assert.equal(createOffAir.status, 400);
+
+  const suggestOffAir = await api(`/ai/suggest-poll/${futureEv._id}`, {
+    method: 'POST',
+    token: orgAuth.accessToken
+  });
+  assert.equal(suggestOffAir.status, 400);
+
+  const registerStartedEv = await api('/payments/create-order', {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: {
+      eventId: liveEv._id,
+      tierId: liveEv.ticketTiers?.[0]?._id,
+      quantity: 1,
+      paymentMethod: 'razorpay'
+    }
+  });
+  assert.equal(registerStartedEv.status, 400);
 
   const cancelledEv = await Event.create({
     title: 'Test Cancelled Event',
@@ -406,7 +433,7 @@ test('Razorpay settlement works end-to-end and legacy fake payout bypasses are d
 
 test('Seat limit enforces max 4 seats per user per event', async () => {
   const evRes = await api('/events');
-  const seatEv = (evRes.data.events || []).find((e) => e.seatMap?.enabled);
+  const seatEv = (evRes.data.events || []).find((e) => e.seatMap?.enabled && new Date(e.startDate) > new Date());
   assert.ok(seatEv);
 
   const booked = new Set(seatEv.seatMap.bookedSeats || []);
@@ -438,7 +465,7 @@ test('Seat limit enforces max 4 seats per user per event', async () => {
 
 test('Concurrent seat booking race condition permits exactly one winner (201) and rejects conflict (409)', async () => {
   const evRes = await api('/events');
-  const seatEv = (evRes.data.events || []).find((e) => e.seatMap?.enabled);
+  const seatEv = (evRes.data.events || []).find((e) => e.seatMap?.enabled && new Date(e.startDate) > new Date());
   assert.ok(seatEv);
 
   const booked = new Set(seatEv.seatMap.bookedSeats || []);
@@ -1110,17 +1137,48 @@ test('Security hardening: blocks ReDoS search queries, media path traversal, una
 
 test('Partner pay-first funnel, post-payment KYC upload, differential upgrade, and Super Admin financial/vendor governance work end-to-end', async () => {
   const pkgOrgEmail = `pkg.org.${Date.now()}@eventra.in`;
-  // Registration now accepts 6-digit password + plan without upfront KYC documents
+
+  // Partner registration without email OTP verification must fail (400)
+  const unverifiedRes = await api('/auth/partner-register', {
+    method: 'POST',
+    body: {
+      role: 'organizer',
+      name: 'Riya Malhotra',
+      email: pkgOrgEmail,
+      password: 'StageCraft@2026',
+      organization: 'StageCraft India Pvt Ltd',
+      planKey: 'starter',
+      bankDetails: { bankName: 'HDFC', ifscCode: 'HDFC0000142', accountNumber: '1234567890' }
+    }
+  });
+  assert.equal(unverifiedRes.status, 400);
+
+  // Send & verify registration OTP via email
+  const sendOtpRes = await api('/auth/send-registration-otp', {
+    method: 'POST',
+    body: { email: pkgOrgEmail, name: 'Riya Malhotra', role: 'organizer' }
+  });
+  assert.equal(sendOtpRes.status, 200);
+  assert.ok(sendOtpRes.data.devPreviewOtp, 'OTP should be generated in local test mode');
+
+  const verifyOtpRes = await api('/auth/verify-registration-otp', {
+    method: 'POST',
+    body: { email: pkgOrgEmail, otp: sendOtpRes.data.devPreviewOtp }
+  });
+  assert.equal(verifyOtpRes.status, 200);
+  assert.ok(verifyOtpRes.data.verificationToken);
+
   const regRes = await api('/auth/partner-register', {
     method: 'POST',
     body: {
       role: 'organizer',
       name: 'Riya Malhotra',
       email: pkgOrgEmail,
-      password: '839201',
+      password: 'StageCraft@2026',
       organization: 'StageCraft India Pvt Ltd',
       planKey: 'starter',
-      bankDetails: { bankName: 'HDFC', ifscCode: 'HDFC0000142', accountNumber: '1234567890' }
+      bankDetails: { bankName: 'HDFC', ifscCode: 'HDFC0000142', accountNumber: '1234567890' },
+      verificationToken: verifyOtpRes.data.verificationToken
     }
   });
   assert.equal(regRes.status, 201);

@@ -148,12 +148,12 @@ export function EventsExplorePage() {
   });
 
   return (
-    <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-8 space-y-8">
-      <GlassCard className="p-6 sm:p-8 space-y-5 bg-gradient-to-br from-white to-[#FAF8F4]">
-        <div className="flex flex-wrap items-center justify-between gap-4">
+    <div className="max-w-[1400px] mx-auto px-3 sm:px-6 py-4 sm:py-8 space-y-5 sm:space-y-8">
+      <GlassCard className="p-4 sm:p-8 space-y-4 sm:space-y-5 bg-gradient-to-br from-white to-[#FAF8F4]">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <StatusBadge color="amber"><Sparkles className="w-3 h-3" /> Eventra Discovery</StatusBadge>
-            <h1 className="text-2xl sm:text-4xl font-bold text-[#141413] font-display mt-2">
+            <h1 className="text-xl sm:text-4xl font-bold text-[#141413] font-display mt-2">
               Curated Shows, Concerts &amp; Summits
             </h1>
             <p className="text-xs sm:text-sm text-[#6B6B73] mt-1">
@@ -167,28 +167,29 @@ export function EventsExplorePage() {
           )}
         </div>
 
-        <form onSubmit={handleAISearch} className="flex flex-col sm:flex-row gap-3">
+        <form onSubmit={handleAISearch} className="flex flex-col sm:flex-row gap-2.5 sm:gap-3">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-[#71717A] absolute left-4 top-3.5" />
+            <Search className="w-4 h-4 text-[#71717A] absolute left-3.5 top-3.5" />
             <input
               value={nlQuery}
               onChange={(e) => setNlQuery(e.target.value)}
-              placeholder='Search by city, format, or topic (e.g. "Bengaluru AI summit" or "Mumbai concert")'
-              className="glass-input w-full rounded-xl pl-11 pr-4 py-3 text-sm"
+              placeholder='Search city, format, or show name...'
+              className="glass-input w-full rounded-xl pl-10 pr-4 py-2.5 text-sm"
             />
           </div>
-          <NeonButton type="submit" variant="cyan" size="md">
+          <NeonButton type="submit" variant="cyan" size="md" className="w-full sm:w-auto">
             <Sparkles className="w-4 h-4" /> Search Shows
           </NeonButton>
         </form>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 pt-3 border-t border-[#E4E4E7]">
-          <div className="flex flex-wrap gap-2">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-[#E4E4E7]">
+          <div className="flex lg:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1 lg:pb-0 -mx-1 px-1">
             {CATEGORIES.map((cat) => (
               <button
                 key={cat}
+                type="button"
                 onClick={() => setCategory(cat)}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer border ${
+                className={`shrink-0 px-3.5 py-1.5 rounded-full text-xs font-semibold transition-colors cursor-pointer border ${
                   category === cat
                     ? 'bg-[#065F46] border-[#065F46] text-white'
                     : 'bg-[#FAF9F6] border-[#E4E4E7] text-[#18181B] hover:border-[#065F46]'
@@ -199,15 +200,16 @@ export function EventsExplorePage() {
             ))}
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-[11px] font-mono text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1 rounded-lg font-semibold">
-              {sortedEvents.length} {sortedEvents.length === 1 ? 'Show' : 'Shows'}
+          <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2 shrink-0">
+            <span className="col-span-2 sm:col-span-1 inline-flex items-center justify-between sm:justify-start gap-2 text-[11px] font-mono text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] px-2.5 py-1.5 rounded-lg font-semibold">
+              <span>{sortedEvents.length} {sortedEvents.length === 1 ? 'Show' : 'Shows'}</span>
+              <SlidersHorizontal className="w-3.5 h-3.5 text-[#065F46] sm:hidden" />
             </span>
-            <SlidersHorizontal className="w-4 h-4 text-[#71717A]" />
+            <SlidersHorizontal className="hidden sm:block w-4 h-4 text-[#71717A]" />
             <select
               value={mode}
               onChange={(e) => setMode(e.target.value)}
-              className="glass-input rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="glass-input rounded-xl px-3 py-2 text-xs font-medium w-full sm:w-auto"
             >
               <option value="all">All Formats</option>
               <option value="hybrid">Hybrid</option>
@@ -217,7 +219,7 @@ export function EventsExplorePage() {
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}
-              className="glass-input rounded-xl px-3 py-1.5 text-xs font-medium"
+              className="glass-input rounded-xl px-3 py-2 text-xs font-medium w-full sm:w-auto"
             >
               <option value="soonest">Soonest Dates</option>
               <option value="popular">Trending Passes</option>
@@ -228,8 +230,8 @@ export function EventsExplorePage() {
       </GlassCard>
 
       {loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {[1, 2, 3].map((n) => (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-5 sm:gap-6">
+          {[1, 2, 3, 4, 5, 6].map((n) => (
             <div key={n} className="bg-white border border-[#E4E4E7] rounded-2xl h-80 animate-pulse" />
           ))}
         </div>

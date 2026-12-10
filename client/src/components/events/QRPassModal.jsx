@@ -24,8 +24,8 @@ export function QRPassModal({ open, onClose, ticket }) {
   return (
     <Modal open={open} onClose={onClose} title="Event Entry Pass" subtitle="Verified digital entry credential" maxWidth="max-w-md">
       <div className="flex flex-col items-center text-center space-y-5">
-        <div className="p-4 rounded-2xl bg-white border border-[#E4E4E7]">
-          <QRCodeSVG value={ticket.qrPayload || ticket.ticketCode} size={196} level="M" />
+        <div className="p-4 rounded-2xl qr-surface bg-white border border-[#E4E4E7]">
+          <QRCodeSVG value={ticket.qrPayload || ticket.ticketCode} size={196} level="M" bgColor="#FFFFFF" fgColor="#18181B" />
         </div>
 
         <div className="space-y-1">

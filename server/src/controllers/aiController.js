@@ -15,6 +15,7 @@ import {
   getAIEngineStatus
 } from '../services/aiService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
+import { isEventLiveNow } from '../utils/eventLifecycle.js';
 
 export const aiEngineInfo = asyncHandler(async (_req, res) => {
   res.json({ success: true, ...getAIEngineStatus() });
@@ -227,6 +228,9 @@ export const copilot = asyncHandler(async (req, res) => {
 export const suggestPollForEvent = asyncHandler(async (req, res) => {
   const event = await Event.findById(req.params.eventId);
   if (!event) throw new ApiError(404, 'Event not found.');
+  if (!isEventLiveNow(event)) {
+    throw new ApiError(400, 'AI poll suggestions are only available while the event is actively live (between start and end time).');
+  }
   const suggestion = await generateSuggestedPoll(event);
   res.json({ success: true, ...suggestion });
 });

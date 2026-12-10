@@ -153,4 +153,7 @@ eventSchema.virtual('totalSold').get(function getTotalSold() {
 eventSchema.set('toJSON', { virtuals: true });
 eventSchema.set('toObject', { virtuals: true });
 
+eventSchema.index({ moderationStatus: 1, status: 1, endDate: 1, featured: -1, startDate: 1 });
+eventSchema.index({ organizer: 1, status: 1, createdAt: -1 });
+
 export const Event = mongoose.model('Event', eventSchema);

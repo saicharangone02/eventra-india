@@ -116,6 +116,26 @@ export async function sendEmail({ to, subject, text, html }) {
   }
 }
 
+export async function sendRegistrationOtpEmail({ to, name, otp, accountType = 'Member' }) {
+  const subject = 'Eventra — Verify Your Email to Complete Registration';
+  const text = `Hi ${name || 'there'},\n\nUse verification code ${otp} to verify your email address and complete your ${accountType} registration on Eventra India. This code expires in 10 minutes.\n\nIf you did not initiate this sign-up, you can ignore this email.\n\n— Eventra India`;
+  const html = wrapBrandEmailTemplate({
+    badge: 'Email Verification',
+    heading: 'Confirm Your Email Address',
+    bodyHtml: `
+      <p style="font-size:14px;color:#141413;line-height:1.6;">Hi ${name || 'there'},</p>
+      <p style="font-size:14px;color:#6B6B73;line-height:1.6;">
+        Enter the 6-digit verification code below to confirm your email and activate your Eventra ${accountType} registration.
+      </p>
+      <div style="margin:22px 0;padding:18px;text-align:center;background:#FAF8F4;border:1px solid #A7F3D0;border-radius:14px;">
+        <span style="font-family:'JetBrains Mono',monospace;font-size:30px;font-weight:700;letter-spacing:8px;color:#065F46;">${otp}</span>
+      </div>
+      <p style="font-size:12px;color:#6B6B73;">Valid for 10 minutes. Never share this verification code with anyone.</p>
+    `
+  });
+  return sendEmail({ to, subject, text, html });
+}
+
 export async function sendPasswordResetOtpEmail({ to, name, otp }) {
   const subject = 'Eventra — Password Reset Verification Code';
   const text = `Hi ${name || 'Member'},\n\nUse verification code ${otp} to reset your Eventra account password. This code expires in 15 minutes.\n\nIf you did not request a reset, ignore this email.\n\n— Eventra India`;

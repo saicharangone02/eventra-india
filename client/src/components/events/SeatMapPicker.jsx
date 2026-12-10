@@ -167,7 +167,7 @@ export function SeatMapPicker({
       </div>
 
       {/* Legend */}
-      <div className="flex flex-wrap items-center justify-center gap-4 text-xs text-[#71717A] py-1">
+      <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs text-[#71717A] py-1">
         <span className="flex items-center gap-1.5">
           <span className="w-4 h-4 rounded bg-[#FFFBEB] border border-[#FCD34D]" /> VIP / Platinum
         </span>
@@ -193,6 +193,10 @@ export function SeatMapPicker({
         </span>
       </div>
 
+      <p className="sm:hidden text-[11px] text-center font-mono text-[#71717A]">
+        Swipe horizontally to browse full rows
+      </p>
+
       <div className="overflow-x-auto pb-2">
         <div className="space-y-5 origin-top transition-transform w-full min-w-[290px]" style={{ transform: `scale(${zoom})` }}>
         {seatMap.sections.map((section) => {
@@ -201,7 +205,7 @@ export function SeatMapPicker({
           const midAisle = Math.floor(cols / 2);
 
           return (
-            <div key={section._id || section.name} className="p-4 sm:p-5 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
+            <div key={section._id || section.name} className="p-3.5 sm:p-5 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#E4E4E7]">
                 <div className="flex items-center gap-2">
                   <span className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${style.badge}`}>
@@ -240,7 +244,7 @@ export function SeatMapPicker({
                                 : `${section.name} • Seat ${seatId}`
                             }
                             onClick={() => onToggleSeat({ seatId, sectionName: section.name, tierName: section.tierName, price: section.price })}
-                            className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg text-[10px] font-mono font-semibold border transition-colors flex items-center justify-center ${
+                            className={`w-8 h-8 rounded-lg text-[10px] sm:text-[11px] font-mono font-semibold border transition-colors flex items-center justify-center touch-manipulation ${
                               isMySeat
                                 ? 'bg-[#D1FAE5] border-[#065F46] text-[#065F46] cursor-not-allowed'
                                 : isBooked

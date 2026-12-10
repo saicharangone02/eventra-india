@@ -301,7 +301,7 @@ export function AdminDashboard() {
       }
     >
       {/* Top Executive KPI Strip */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         <StatCard
           icon={Landmark}
           label="Total GMV (Treasury)"
@@ -1255,14 +1255,13 @@ export function AdminDashboard() {
                 <input required type="email" value={provisionForm.email} onChange={(e) => setProvisionForm({ ...provisionForm, email: e.target.value })} className="glass-input w-full rounded-xl px-3 py-2" />
               </div>
               <div>
-                <label className="text-[#18181B] font-semibold block mb-1">Initial 6-Digit Password PIN *</label>
+                <label className="text-[#18181B] font-semibold block mb-1">Initial Password (Min 6 chars) *</label>
                 <PasswordInput
                   required
-                  sixDigitOnly
                   autoComplete="new-password"
                   value={provisionForm.password}
                   onChange={(e) => setProvisionForm({ ...provisionForm, password: e.target.value })}
-                  placeholder="6-digit PIN"
+                  placeholder="Min 6 characters"
                 />
               </div>
               <div>

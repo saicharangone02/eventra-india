@@ -22,6 +22,7 @@ import {
   computeBulkPricing,
   normalizeBulkDelegates
 } from '../utils/bulkTicketHelper.js';
+import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
 
 async function assertGatePermission(user, event) {
   if (user.role === ROLES.SUPER_ADMIN) return { gate: 'Admin Override' };
@@ -49,9 +50,7 @@ export const bookTicket = asyncHandler(async (req, res) => {
 
   const event = await Event.findById(eventId);
   if (!event) throw new ApiError(404, 'Event not found.');
-  if (!['published', 'live'].includes(event.status)) {
-    throw new ApiError(400, 'Ticket sales are currently closed for this event.');
-  }
+  assertEventOpenForRegistration(event, ApiError);
 
   const activeUserTickets = await Ticket.find({
     event: event._id,
@@ -630,9 +629,7 @@ export const bookBulkTicketsByOrganizer = asyncHandler(async (req, res) => {
     'name email organization phone role status verificationStatus organizerId bankDetails'
   );
   if (!event) throw new ApiError(404, 'Event not found.');
-  if (['cancelled', 'completed'].includes(event.status) || (event.endDate && new Date(event.endDate) <= new Date())) {
-    throw new ApiError(400, 'Cannot book bulk tickets for an ended or cancelled event.');
-  }
+  assertEventOpenForRegistration(event, ApiError);
 
   const targetOrganizer = event.organizer;
   await ensureOrganizerId(targetOrganizer);

@@ -11,7 +11,7 @@ import { ROLES } from '../constants/roles.js';
 import { createTicketCode, signQrPayload, generateQrDataUrl } from '../services/qrService.js';
 import { sendGroundStaffWelcomeEmail, sendTicketConfirmationEmail } from '../services/emailService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { createSafeSearchRegex, ensureSixDigitPassword } from '../utils/security.js';
+import { createSafeSearchRegex, ensureMinLengthPassword } from '../utils/security.js';
 import { getEffectivePartnerPrivileges } from '../utils/partnerPlans.js';
 
 export const getOrganizerStaffRoster = asyncHandler(async (req, res) => {
@@ -70,7 +70,7 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
         throw new ApiError(409, `Email ${cleanEmail} already belongs to a ${staffUser.role} account.`);
       }
     } else {
-      ensureSixDigitPassword(password, ApiError);
+      ensureMinLengthPassword(password, ApiError);
       isNewAccount = true;
       staffUser = await User.create({
         name: name.trim(),
@@ -214,7 +214,7 @@ export const sendStaffCredentialsEmail = asyncHandler(async (req, res) => {
   let generatedTemporaryPassword = '';
   if (resetPassword) {
     if (temporaryPassword) {
-      ensureSixDigitPassword(temporaryPassword, ApiError);
+      ensureMinLengthPassword(temporaryPassword, ApiError);
       passwordToSend = String(temporaryPassword);
     } else {
       passwordToSend = String(crypto.randomInt(100000, 1000000));
