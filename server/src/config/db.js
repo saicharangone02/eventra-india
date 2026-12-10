@@ -91,9 +91,16 @@ async function startLocalMongod() {
 }
 
 export async function connectDB() {
+  if (mongoose.connection.readyState === 1) {
+    return;
+  }
+
   const isLocalDefault = env.mongoUri.includes('127.0.0.1:27017') || env.mongoUri.includes('localhost:27017');
 
   if (isLocalDefault) {
+    if (process.env.VERCEL) {
+      throw new Error('MONGO_URI is not configured in Vercel Environment Variables. Local 127.0.0.1 MongoDB cannot run on Vercel.');
+    }
     const listening = await isPortOpen('127.0.0.1', 27017);
     if (!listening) {
       await startLocalMongod();
@@ -101,7 +108,7 @@ export async function connectDB() {
   }
 
   await mongoose.connect(env.mongoUri, {
-    serverSelectionTimeoutMS: 5000
+    serverSelectionTimeoutMS: 8000
   });
   console.log(`[DB] Connected to MongoDB: ${mongoose.connection.name}`);
 }

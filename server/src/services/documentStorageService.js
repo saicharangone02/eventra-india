@@ -1,5 +1,6 @@
 import crypto from 'crypto';
 import fs from 'fs/promises';
+import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
@@ -10,7 +11,9 @@ import { resolveSafeStoragePath } from '../utils/security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const VAULT_ROOT = path.resolve(__dirname, '../../storage/encrypted-kyc');
+const VAULT_ROOT = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'eventra-storage/encrypted-kyc')
+  : path.resolve(__dirname, '../../storage/encrypted-kyc');
 export const MAX_UPLOAD_BYTES = 1024 * 1024; // 1 MB strict limit
 export const ALLOWED_UPLOAD_MIMES = new Set(['image/jpeg', 'image/png', 'application/pdf']);
 
@@ -296,7 +299,9 @@ export async function fetchAndDecryptKycDocument(doc, ownerFallback = {}) {
   };
 }
 
-const ASSET_VAULT_ROOT = path.resolve(__dirname, '../../storage/s3-assets');
+const ASSET_VAULT_ROOT = process.env.VERCEL
+  ? path.join(os.tmpdir(), 'eventra-storage/s3-assets')
+  : path.resolve(__dirname, '../../storage/s3-assets');
 
 export async function storeMediaAsset({ folder = 'media', userId = 'system', fileName = 'asset.jpg', mimeType = 'image/jpeg', fileContentBase64 = '' }) {
   const { rawBuffer, resolvedMime } = validateAndDecodeUpload({ fileContentBase64, mimeType, fileName });

@@ -20,14 +20,28 @@ import staffRoutes from './routes/staffRoutes.js';
 export function createApp() {
   const app = express();
 
+  app.set('trust proxy', 1);
   app.disable('x-powered-by');
   app.use(helmet({ crossOriginResourcePolicy: false }));
-  const allowedOrigins = env.nodeEnv === 'production'
-    ? [env.clientUrl]
-    : [env.clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'];
+  const allowedOrigins = new Set(
+    [
+      env.clientUrl,
+      process.env.VERCEL_URL ? `https://${process.env.VERCEL_URL}` : '',
+      process.env.VERCEL_BRANCH_URL ? `https://${process.env.VERCEL_BRANCH_URL}` : '',
+      process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : '',
+      ...(env.nodeEnv === 'production' ? [] : ['http://localhost:5173', 'http://127.0.0.1:5173'])
+    ].filter(Boolean)
+  );
   app.use(
     cors({
-      origin: allowedOrigins,
+      origin: (origin, callback) => {
+        if (!origin) return callback(null, true);
+        if (allowedOrigins.has(origin)) return callback(null, true);
+        if (process.env.VERCEL && /^https:\/\/[a-z0-9-]+\.vercel\.app$/i.test(origin)) {
+          return callback(null, true);
+        }
+        return callback(null, false);
+      },
       credentials: true
     })
   );

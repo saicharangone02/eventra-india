@@ -149,6 +149,12 @@ export default async function handler(req, res) {
     return app(req, res);
   } catch (err) {
     console.error('[SERVERLESS ERROR]', err);
-    return res.status(500).json({ message: 'Failed to initialize server' });
+    const isHealthCheck = String(req.url || '').startsWith('/api/health');
+    return res.status(isHealthCheck ? 200 : 500).json({
+      success: false,
+      service: 'Eventra India Event Management API',
+      dbConnected: false,
+      message: err?.message || 'Failed to initialize server'
+    });
   }
 }

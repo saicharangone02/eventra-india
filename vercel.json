@@ -1,11 +1,22 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "buildCommand": "npm --prefix client ci && npm --prefix client run build",
+  "installCommand": "npm --prefix server install --omit=dev && npm --prefix client install",
+  "buildCommand": "npm --prefix client run build",
   "outputDirectory": "client/dist",
+  "functions": {
+    "api/index.mjs": {
+      "maxDuration": 30,
+      "includeFiles": "server/{src/**,package.json}"
+    }
+  },
   "rewrites": [
     {
+      "source": "/api",
+      "destination": "/api/index.mjs"
+    },
+    {
       "source": "/api/(.*)",
-      "destination": "/server/src/index.js"
+      "destination": "/api/index.mjs"
     },
     {
       "source": "/(.*)",
