@@ -2,7 +2,7 @@ import React, { useEffect, useState, useCallback } from 'react';
 import {
   ShieldCheck, Users, Calendar, DollarSign, Cpu, Search, Activity,
   CreditCard, RotateCcw, Landmark, FileCheck2, Settings2, CheckCircle2,
-  XCircle, UserPlus, Trash2, Send, Eye, Lock, Download, Building2
+  XCircle, UserPlus, Trash2, Send, Eye, Lock, Download, Building2, Mail
 } from 'lucide-react';
 import { apiRequest, downloadProtectedFile } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -11,6 +11,7 @@ import { GlassCard, NeonButton, StatCard, StatusBadge } from '../components/ui/G
 import { PasswordInput } from '../components/ui/PasswordInput.jsx';
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
+import { ComplaintThreadDrawer } from '../components/support/ComplaintThreadDrawer.jsx';
 import { MethodDonutChart, VelocityAreaChart } from '../components/charts/AnalyticsCharts.jsx';
 import { formatINR } from '../utils/format.js';
 
@@ -59,13 +60,17 @@ export function AdminDashboard() {
   const [pendingPayoutOrder, setPendingPayoutOrder] = useState(null);
   const [storageStatus, setStorageStatus] = useState(null);
   const [financialHub, setFinancialHub] = useState(null);
+  const [inquiries, setInquiries] = useState([]);
+  const [adminOrganizers, setAdminOrganizers] = useState([]);
+  const [inquiryFilter, setInquiryFilter] = useState('all');
+  const [activeInquiry, setActiveInquiry] = useState(null);
   const [savingConfig, setSavingConfig] = useState(false);
 
   const loadAdminData = useCallback(async () => {
     try {
       const roleQuery = userSegment !== 'all' && userSegment !== 'pending_kyc' ? `&role=${userSegment}` : '';
       const kycQuery = userSegment === 'pending_kyc' ? '&verificationStatus=pending_review' : '';
-      const [ovRes, uRes, eRes, pRes, stRes, hubRes] = await Promise.all([
+      const [ovRes, uRes, eRes, pRes, stRes, hubRes, inqRes] = await Promise.all([
         apiRequest('/admin/overview'),
         apiRequest(`/admin/users?search=${encodeURIComponent(search)}${roleQuery}${kycQuery}`),
         apiRequest('/events?status=all'),
@@ -73,15 +78,23 @@ export function AdminDashboard() {
           `/payments/admin/all?status=${paymentStatus}&type=${paymentType}&search=${encodeURIComponent(paymentSearch)}`
         ),
         apiRequest('/auth/storage-status').catch(() => null),
-        apiRequest('/admin/financial-hub').catch(() => null)
+        apiRequest('/admin/financial-hub').catch(() => null),
+        apiRequest('/admin/inquiries').catch(() => ({ inquiries: [] }))
       ]);
       setOverview(ovRes.overview);
       setAuditLogs(ovRes.auditLogs || []);
       if (ovRes.config) setConfig(ovRes.config);
       setUsers(uRes.users || []);
-      setEvents(eRes.events || []);
+      const nowMs = Date.now();
+      setEvents(
+        (eRes.events || []).filter(
+          (ev) => ev.status !== 'completed' && (!ev.endDate || new Date(ev.endDate).getTime() > nowMs)
+        )
+      );
       if (stRes?.storage) setStorageStatus(stRes.storage);
       if (hubRes?.success) setFinancialHub(hubRes);
+      setInquiries(inqRes?.inquiries || []);
+      setAdminOrganizers(inqRes?.organizers || []);
       setPaymentsData({
         treasuryAccount: pRes.treasuryAccount || {},
         pendingEscrowByOrganizer: pRes.pendingEscrowByOrganizer || [],
@@ -250,6 +263,19 @@ export function AdminDashboard() {
     }
   };
 
+  const handleUpdateInquiryStatus = async (inquiryId, nextStatus) => {
+    try {
+      await apiRequest(`/admin/inquiries/${inquiryId}`, {
+        method: 'PATCH',
+        body: { status: nextStatus }
+      });
+      toast(`Inquiry marked ${nextStatus.replace('_', ' ')}.`, 'success');
+      loadAdminData();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
   const handleSaveConfig = async (e) => {
     e.preventDefault();
     if (!config) return;
@@ -287,6 +313,7 @@ export function AdminDashboard() {
         { id: 'users', label: 'Organizers, Vendors & Users', icon: Users, badge: overview?.usersCount ?? users.length },
         { id: 'events', label: 'Event Approvals', icon: Calendar, badge: events.length },
         { id: 'config', label: 'Commission & Rules', icon: Settings2 },
+        { id: 'inquiries', label: 'Support Inquiries', icon: Mail, badge: inquiries.filter((i) => i.status !== 'resolved').length || undefined },
         { id: 'audit', label: 'Audit Trail', icon: Activity, badge: auditLogs.length }
       ]}
       actions={
@@ -624,9 +651,7 @@ export function AdminDashboard() {
                 </thead>
                 <tbody className="divide-y divide-[#E4E4E7]">
                   {(financialHub?.partners || []).map((pt) => {
-                    const rolePlans = pt.role === 'vendor'
-                      ? (financialHub?.plans?.vendorPlans || [])
-                      : (financialHub?.plans?.organizerPlans || []);
+                    const rolePlans = pt.role === 'organizer' ? (financialHub?.plans?.organizerPlans || []) : [];
                     return (
                       <tr key={pt._id} className="hover:bg-[#FAF9F6]">
                         <td className="py-3 pr-4">
@@ -634,29 +659,35 @@ export function AdminDashboard() {
                           <p className="font-mono text-[11px] text-[#71717A]">{pt.email} • <span className="uppercase">{pt.role}</span></p>
                         </td>
                         <td className="py-3 pr-4 font-semibold text-[#065F46]">
-                          {pt.partnerPlan?.planName || 'Standard'}
+                          {pt.role === 'vendor' ? '₹0 Subscription' : (pt.partnerPlan?.planName || 'Standard')}
                         </td>
                         <td className="py-3 pr-4 font-mono text-[11px] text-[#71717A]">
-                          Paid: {formatINR(pt.partnerPlan?.pricePaid || 0)} • {pt.partnerPlan?.commissionPercent ?? 5}% fee • Max {pt.partnerPlan?.maxEvents ?? 3}
+                          {pt.role === 'vendor'
+                            ? `No Subscription Fee • ${config?.vendorFacilitationFeePercent ?? 4}% Admin Commission`
+                            : `Paid: ${formatINR(pt.partnerPlan?.pricePaid || 0)} • ${pt.partnerPlan?.commissionPercent ?? 5}% fee • Max ${pt.partnerPlan?.maxEvents ?? 3}`}
                         </td>
                         <td className="py-3 pr-4">
-                          <StatusBadge color={pt.partnerPlan?.status === 'active' ? 'emerald' : pt.partnerPlan?.status === 'pending_payment' ? 'rose' : 'amber'}>
-                            {(pt.partnerPlan?.status || 'none').replace('_', ' ')}
+                          <StatusBadge color={pt.role === 'vendor' || pt.partnerPlan?.status === 'active' ? 'emerald' : pt.partnerPlan?.status === 'pending_payment' ? 'rose' : 'amber'}>
+                            {pt.role === 'vendor' ? 'commission only' : (pt.partnerPlan?.status || 'none').replace('_', ' ')}
                           </StatusBadge>
                         </td>
                         <td className="py-3 pr-4">
-                          <select
-                            value={pt.partnerPlan?.planKey || ''}
-                            onChange={(e) => handleAssignPartnerPlan(pt._id, e.target.value)}
-                            className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
-                          >
-                            <option value="" disabled>Select Tier...</option>
-                            {rolePlans.map((pl) => (
-                              <option key={pl.key} value={pl.key}>
-                                {pl.name} ({formatINR(pl.price)})
-                              </option>
-                            ))}
-                          </select>
+                          {pt.role === 'vendor' ? (
+                            <span className="text-[11px] font-mono text-[#065F46]">Set via Commission &amp; Rules</span>
+                          ) : (
+                            <select
+                              value={pt.partnerPlan?.planKey || ''}
+                              onChange={(e) => handleAssignPartnerPlan(pt._id, e.target.value)}
+                              className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+                            >
+                              <option value="" disabled>Select Tier...</option>
+                              {rolePlans.map((pl) => (
+                                <option key={pl.key} value={pl.key}>
+                                  {pl.name} ({formatINR(pl.price)})
+                                </option>
+                              ))}
+                            </select>
+                          )}
                         </td>
                       </tr>
                     );
@@ -948,9 +979,10 @@ export function AdminDashboard() {
                     {ev.featured ? '★ Featured' : 'Feature'}
                   </button>
                   <select value={ev.status} onChange={(e) => moderateEvent(ev._id, { status: e.target.value })} className="glass-input rounded-xl px-3 py-1.5 text-xs">
+                    <option value="draft">Draft</option>
+                    <option value="scheduled">Scheduled</option>
                     <option value="published">Published</option>
                     <option value="live">Live</option>
-                    <option value="completed">Completed</option>
                     <option value="cancelled">Suspended / Cancelled</option>
                   </select>
                   <select value={ev.moderationStatus} onChange={(e) => moderateEvent(ev._id, { moderationStatus: e.target.value })} className="glass-input rounded-xl px-3 py-1.5 text-xs">
@@ -1047,7 +1079,139 @@ export function AdminDashboard() {
         </form>
       )}
 
-      {/* TAB 5: AUDIT TRAIL */}
+      {/* TAB 5B: SUPPORT & COMPLAINT RESOLVER */}
+      {tab === 'inquiries' && (
+        <GlassCard className="p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
+                <Mail className="w-5 h-5 text-[#065F46]" /> Contact Us &amp; Organiser Complaint Resolver
+              </h2>
+              <p className="text-xs text-[#71717A] mt-0.5">
+                Assign public Contact Us complaints to Event Organisers, reply in two-way escalation threads with Organisers, and mark cases Resolved.
+              </p>
+            </div>
+            <div className="flex flex-wrap gap-1.5 text-xs">
+              {[
+                { key: 'all', label: `All (${inquiries.length})` },
+                { key: 'open', label: 'Open' },
+                { key: 'in_progress', label: 'In Progress' },
+                { key: 'assigned', label: 'Assigned to Organiser' },
+                { key: 'resolved', label: 'Resolved' }
+              ].map((f) => (
+                <button
+                  key={f.key}
+                  type="button"
+                  onClick={() => setInquiryFilter(f.key)}
+                  className={`px-3 py-1.5 rounded-full font-semibold border cursor-pointer ${
+                    inquiryFilter === f.key
+                      ? 'bg-[#065F46] border-[#065F46] text-white'
+                      : 'bg-[#FAF9F6] border-[#E4E4E7] text-[#18181B]'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {(() => {
+            const visibleInquiries = inquiries.filter((i) => {
+              if (inquiryFilter === 'open') return i.status === 'open';
+              if (inquiryFilter === 'in_progress') return i.status === 'in_progress';
+              if (inquiryFilter === 'assigned') return Boolean(i.relatedOrganizer);
+              if (inquiryFilter === 'resolved') return i.status === 'resolved';
+              return true;
+            });
+            if (visibleInquiries.length === 0) {
+              return <p className="text-xs text-[#71717A] py-8 text-center">No inquiries match this filter yet.</p>;
+            }
+            return (
+              <div className="space-y-3">
+                {visibleInquiries.map((inq) => (
+                  <div key={inq._id} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#065F46]">{inq.referenceId}</span>
+                          <StatusBadge color={inq.status === 'resolved' ? 'emerald' : inq.status === 'in_progress' ? 'amber' : 'rose'}>
+                            {inq.status.replace('_', ' ').toUpperCase()}
+                          </StatusBadge>
+                          <StatusBadge color={inq.source === 'organizer_escalation' ? 'violet' : 'cyan'}>
+                            {inq.source === 'organizer_escalation' ? 'Organiser Escalation' : 'Contact Us'}
+                          </StatusBadge>
+                          <StatusBadge color="slate">{inq.topic}</StatusBadge>
+                        </div>
+                        <p className="font-bold text-[#18181B] text-sm mt-1">
+                          {inq.name} <span className="font-mono text-xs font-normal text-[#71717A]">({inq.email})</span>
+                        </p>
+                        <p className="text-[11px] font-mono text-[#71717A]">
+                          {inq.reference ? `Ref: ${inq.reference} • ` : ''}
+                          {inq.relatedEvent?.title ? `Event: ${inq.relatedEvent.title} • ` : ''}
+                          {inq.relatedOrganizer
+                            ? `Assigned Organiser: ${inq.relatedOrganizer.organization || inq.relatedOrganizer.name}`
+                            : 'Unassigned'}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#71717A]">
+                        {new Date(inq.createdAt).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+
+                    <p className="p-3 rounded-xl bg-white border border-[#E4E4E7] text-[#18181B] leading-relaxed">
+                      {inq.message}
+                    </p>
+
+                    <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <select
+                          value={inq.relatedOrganizer?._id || inq.relatedOrganizer || ''}
+                          onChange={async (e) => {
+                            try {
+                              await apiRequest(`/admin/inquiries/${inq._id}`, {
+                                method: 'PATCH',
+                                body: { relatedOrganizerId: e.target.value }
+                              });
+                              toast('Assigned complaint thread to Organiser.', 'success');
+                              loadAdminData();
+                            } catch (err) {
+                              toast(err.message, 'error');
+                            }
+                          }}
+                          className="glass-input rounded-xl px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="">Assign to Organiser...</option>
+                          {adminOrganizers.map((org) => (
+                            <option key={org._id} value={org._id}>
+                              {org.organization || org.name}
+                            </option>
+                          ))}
+                        </select>
+                        <NeonButton size="sm" variant="cyan" onClick={() => setActiveInquiry(inq)}>
+                          Open Thread ({inq.messages?.length || 1})
+                        </NeonButton>
+                      </div>
+                      <div className="flex flex-wrap gap-2">
+                        {inq.status !== 'resolved' ? (
+                          <NeonButton size="sm" variant="emerald" onClick={() => handleUpdateInquiryStatus(inq._id, 'resolved')}>
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Mark Resolved
+                          </NeonButton>
+                        ) : (
+                          <NeonButton size="sm" variant="glass" onClick={() => handleUpdateInquiryStatus(inq._id, 'open')}>
+                            Reopen
+                          </NeonButton>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+        </GlassCard>
+      )}
+
+      {/* TAB 6: AUDIT TRAIL */}
       {tab === 'audit' && (
         <GlassCard className="p-6 space-y-4">
           <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
@@ -1195,7 +1359,7 @@ export function AdminDashboard() {
               </div>
             )}
 
-            {kycModalUser.partnerPlan?.planName && (
+            {kycModalUser.role === 'organizer' && kycModalUser.partnerPlan?.planName && (
               <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-xs flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <span className="font-semibold text-[#18181B]">Subscription Package: {kycModalUser.partnerPlan.planName}</span>
@@ -1220,7 +1384,7 @@ export function AdminDashboard() {
               <NeonButton
                 size="sm"
                 variant="emerald"
-                disabled={kycModalUser.partnerPlan?.status === 'pending_payment'}
+                disabled={kycModalUser.role === 'organizer' && kycModalUser.partnerPlan?.status === 'pending_payment'}
                 onClick={() => handleKycDecision(kycModalUser._id, 'approved')}
               >
                 <CheckCircle2 className="w-3.5 h-3.5" /> Approve &amp; Unlock
@@ -1317,6 +1481,16 @@ export function AdminDashboard() {
         }}
         onCancel={() => {
           setPendingPayoutOrder(null);
+          loadAdminData();
+        }}
+      />
+      <ComplaintThreadDrawer
+        open={Boolean(activeInquiry)}
+        inquiry={activeInquiry}
+        organizers={adminOrganizers}
+        onClose={() => setActiveInquiry(null)}
+        onInquiryUpdated={(updated) => {
+          setActiveInquiry(updated);
           loadAdminData();
         }}
       />

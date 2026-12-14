@@ -75,8 +75,15 @@ const userSchema = new mongoose.Schema(
     avatar: { type: String, default: '' },
     title: { type: String, trim: true, default: '' },
     organization: { type: String, trim: true, default: '' },
+    assignedVenue: {
+      name: { type: String, trim: true, default: '' },
+      city: { type: String, trim: true, default: '' },
+      address: { type: String, trim: true, default: '' }
+    },
     phone: { type: String, trim: true, default: '' },
     employedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+    staffActivated: { type: Boolean, default: true },
+    tokenVersion: { type: Number, default: 0 },
     bio: { type: String, trim: true, maxlength: 500, default: '' },
     interests: [{ type: String, trim: true }],
     skills: [{ type: String, trim: true }],

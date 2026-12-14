@@ -168,15 +168,15 @@ export function SeatMapPicker({
 
       {/* Legend */}
       <div className="flex flex-wrap items-center justify-center gap-2.5 sm:gap-4 text-[11px] sm:text-xs text-[#71717A] py-1">
-        <span className="flex items-center gap-1.5">
-          <span className="w-4 h-4 rounded bg-[#FFFBEB] border border-[#FCD34D]" /> VIP / Platinum
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-4 h-4 rounded bg-[#ECFDF5] border border-[#6EE7B7]" /> Prime / Gold
-        </span>
-        <span className="flex items-center gap-1.5">
-          <span className="w-4 h-4 rounded bg-[#FAF9F6] border border-[#D4D4D8]" /> Balcony / Silver
-        </span>
+        {seatMap.sections.map((sec) => {
+          const style = SECTION_STYLES[sec.color] || SECTION_STYLES.cyan;
+          return (
+            <span key={sec._id || sec.name} className="flex items-center gap-1.5">
+              <span className={`w-4 h-4 rounded border ${style.avail.split(' ')[0]} ${style.avail.split(' ')[1]}`} />
+              {sec.name} ({formatINR(sec.price)})
+            </span>
+          );
+        })}
         <span className="flex items-center gap-1.5">
           <span className="w-4 h-4 rounded bg-[#065F46] border border-[#065F46]" /> Selected
         </span>

@@ -95,6 +95,11 @@ export function EventDetailPage() {
     const interval = setInterval(() => {
       const currentNow = Date.now();
       setNowTick(currentNow);
+      if (event.status === 'completed' || (event.endDate && new Date(event.endDate).getTime() <= currentNow)) {
+        toast('This event has ended and is no longer listed.', 'info');
+        navigate('/explore');
+        return;
+      }
       if (!isEventLiveNow(event, currentNow)) {
         setPollLiveAllowed(false);
         setPolls([]);
@@ -338,7 +343,7 @@ export function EventDetailPage() {
           <div className="relative z-10 p-4 sm:p-8 space-y-2.5 sm:space-y-3">
             <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
               <StatusBadge color="emerald">{event.category}</StatusBadge>
-              <StatusBadge color="violet">{event.mode}</StatusBadge>
+              <StatusBadge color="emerald">In-Person Venue</StatusBadge>
               {event.seatMap?.enabled && <StatusBadge color="amber">Reserved Seating</StatusBadge>}
               {showLivePolls && (
                 <StatusBadge color="rose">

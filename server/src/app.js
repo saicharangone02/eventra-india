@@ -16,6 +16,7 @@ import adminRoutes from './routes/adminRoutes.js';
 import notificationRoutes from './routes/notificationRoutes.js';
 import paymentRoutes from './routes/paymentRoutes.js';
 import staffRoutes from './routes/staffRoutes.js';
+import inquiryRoutes from './routes/inquiryRoutes.js';
 
 export function createApp() {
   const app = express();
@@ -83,6 +84,7 @@ export function createApp() {
   app.use('/api/notifications', notificationRoutes);
   app.use('/api/payments', paymentRoutes);
   app.use('/api/staff', staffRoutes);
+  app.use('/api/inquiries', inquiryRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);

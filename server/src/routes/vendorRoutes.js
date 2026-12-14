@@ -7,6 +7,7 @@ import {
   listVendorsDirectory,
   listRfps,
   createRfp,
+  updateRfpProposalWindow,
   bidOnRfp,
   awardRfpProposal,
   fundRfpEscrow,
@@ -36,6 +37,7 @@ router.post('/tasks/:id/settle', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER
 // RFP, Escrow Milestone & Revision Workflow
 router.get('/rfps', protect, authorize(ROLES.VENDOR, ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, listRfps);
 router.post('/rfps', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, createRfp);
+router.patch('/rfps/:id/proposal-window', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, updateRfpProposalWindow);
 router.post('/rfps/:id/bid', protect, authorize(ROLES.VENDOR, ROLES.SUPER_ADMIN), requireVerifiedPartner, bidOnRfp);
 router.post('/rfps/:id/award', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, awardRfpProposal);
 router.post('/rfps/:id/fund-escrow', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, fundRfpEscrow);

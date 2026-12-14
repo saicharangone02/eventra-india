@@ -28,7 +28,7 @@ function tokenize(text = '') {
     .filter((t) => t.length > 1);
 }
 
-const GEMINI_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.5-flash-lite'];
 
 function stripJsonFences(raw = '') {
   return String(raw)
@@ -139,14 +139,14 @@ export function getAIEngineStatus() {
 export async function generateEventBlueprint({
   concept,
   category = 'AI & Tech',
-  mode = 'hybrid',
+  mode = 'in-person',
   audience = 'Technology Leaders, Founders & Engineers',
   capacity = 400,
   budget = 650000
 }) {
   const llmResult = await callExternalLLM(
-    'You are Eventra AI Event Architect for Indian enterprise conferences and live shows. Return valid JSON only.',
-    `Design a full event blueprint in INR for concept="${concept}", category="${category}", mode="${mode}", audience="${audience}", capacity=${capacity}, budget=${budget}. Return keys: title, tagline, description, tags (array), highlights (array), riskChecklist (array), promoCode ({code, discountPercent}), ticketTiers (array of {name, description, price, capacity, perks, color}), agenda (array of {title, speakerName, speakerRole, track, room, startTime, endTime, description, tags}), financialForecast ({estimatedRevenue, estimatedCost, projectedROI}).`,
+    'You are Eventra AI Event Architect for Indian in-person conferences and live venue shows. Return valid JSON only.',
+    `Design a full in-person venue event blueprint in INR for concept="${concept}", category="${category}", mode="in-person", audience="${audience}", capacity=${capacity}, budget=${budget}. Return keys: title, tagline, description, tags (array), highlights (array), riskChecklist (array), promoCode ({code, discountPercent}), ticketTiers (array of {name, description, price, capacity, perks, color}), agenda (array of {title, speakerName, speakerRole, track, room, startTime, endTime, description, tags}), financialForecast ({estimatedRevenue, estimatedCost, projectedROI}).`,
     true
   );
 
@@ -244,7 +244,7 @@ export async function generateEventBlueprint({
       speakerName: 'Dr. Vikramaditya Rao',
       speakerRole: 'Chief Technology Officer, BharatCloud',
       track: 'Main Stage',
-      room: mode === 'virtual' ? 'Virtual Auditorium A' : 'Grand Convention Hall',
+      room: 'Grand Convention Hall',
       startTime: '09:30',
       endTime: '10:30',
       description: `Strategic perspective on ${cleanConcept} adoption and growth across ${category}.`,
@@ -255,7 +255,7 @@ export async function generateEventBlueprint({
       speakerName: 'Ananya Krishnan',
       speakerRole: 'VP of Engineering, FinStack India',
       track: 'Engineering Track',
-      room: mode === 'virtual' ? 'Stream Room B' : 'Hall 2 Auditorium',
+      room: 'Hall 2 Auditorium',
       startTime: '10:45',
       endTime: '11:45',
       description: 'Architecture walkthrough covering reliability, throughput, and operational governance.',
@@ -266,7 +266,7 @@ export async function generateEventBlueprint({
       speakerName: 'Priya Nair & Panel',
       speakerRole: 'Managing Partner, Malabar Ventures',
       track: 'Leadership Track',
-      room: mode === 'virtual' ? 'Virtual Auditorium A' : 'Executive Forum',
+      room: 'Executive Forum',
       startTime: '13:00',
       endTime: '14:00',
       description: 'Insights from founders and enterprise executives scaling resilient teams.',
@@ -277,7 +277,7 @@ export async function generateEventBlueprint({
       speakerName: 'Siddharth Verma',
       speakerRole: 'Principal Solutions Architect',
       track: 'Engineering Track',
-      room: mode === 'virtual' ? 'Breakout Pod 1' : 'Workshop Studio C',
+      room: 'Workshop Studio C',
       startTime: '14:15',
       endTime: '15:30',
       description: 'Practical implementation session with architecture templates and live Q&A.',
@@ -288,7 +288,7 @@ export async function generateEventBlueprint({
       speakerName: 'Rohan Kulkarni',
       speakerRole: 'Program Director',
       track: 'Main Stage',
-      room: mode === 'virtual' ? 'Networking Lounge' : 'Grand Atrium',
+      room: 'Grand Atrium',
       startTime: '16:00',
       endTime: '17:30',
       description: 'Structured peer introductions and closing executive reflections.',
@@ -304,7 +304,7 @@ export async function generateEventBlueprint({
   const projectedROI = Math.round(((estimatedRevenue - baseBudget) / baseBudget) * 100);
 
   const riskChecklist = [
-    mode !== 'in-person' ? 'Redundant dual-CDN broadcast encoder and live captioning active' : 'Dedicated QR fast-track lanes with offline check-in cache',
+    'Dedicated QR fast-track lanes with offline check-in cache',
     'Speaker presentation pre-check 24 hours ahead with dual-display backup',
     'Automated room capacity notifications at 85% occupancy threshold',
     'Accessible seating, medical desk coordination, and GST invoice compliance'
@@ -542,13 +542,11 @@ export function naturalLanguageSearch({ query = '', events = [] }) {
   const q = query.toLowerCase().trim();
   const tokens = tokenize(q);
 
-  const wantsVirtual = q.includes('virtual') || q.includes('online') || q.includes('remote');
-  const wantsInPerson = q.includes('in-person') || q.includes('offline') || q.includes('venue');
-  const wantsHybrid = q.includes('hybrid');
+  const wantsInPerson = q.includes('in-person') || q.includes('venue') || q.includes('offline');
   const wantsFreeOrBudget = q.includes('free') || q.includes('cheap') || q.includes('budget') || q.includes('under');
 
   const ranked = events.map((ev) => {
-    const haystack = `${ev.title} ${ev.tagline} ${ev.description} ${ev.category} ${ev.mode} ${ev.venue?.city || ''} ${(ev.tags || []).join(' ')}`.toLowerCase();
+    const haystack = `${ev.title} ${ev.tagline} ${ev.description} ${ev.category} ${ev.venue?.city || ''} ${ev.venue?.name || ''} ${(ev.tags || []).join(' ')}`.toLowerCase();
     let score = 10;
     const reasons = [];
 
@@ -558,17 +556,9 @@ export function naturalLanguageSearch({ query = '', events = [] }) {
         reasons.push(`Matches "${token}"`);
       }
     }
-    if (wantsVirtual && (ev.mode === 'virtual' || ev.mode === 'hybrid')) {
+    if (wantsInPerson) {
       score += 22;
-      reasons.push('Supports virtual attendance');
-    }
-    if (wantsInPerson && (ev.mode === 'in-person' || ev.mode === 'hybrid')) {
-      score += 22;
-      reasons.push('Offers in-person venue access');
-    }
-    if (wantsHybrid && ev.mode === 'hybrid') {
-      score += 24;
-      reasons.push('Hybrid format');
+      reasons.push('In-person venue access');
     }
     const minPrice = Math.min(...(ev.ticketTiers || []).map((t) => t.price), 999999);
     if (wantsFreeOrBudget && minPrice <= 1500) {
@@ -607,17 +597,21 @@ export async function copilotChat({ message, history = [], user, contextSummary 
 
   const roleLabel = user?.role || 'guest';
   const llmJson = await callExternalLLM(
-    `You are the dedicated Eventra AI Assistant for ONE specific signed-in user session.
-Active User Identity: ${user ? `${user.name} (role: ${roleLabel})` : 'Guest Visitor (unauthenticated)'}.
-Scoped Context (INR, IST): ${JSON.stringify(contextSummary)}.
-Strict Privacy & Role Rules:
-1. Never mix sessions or disclose admin financials, KYC queues, or other users' tickets/contracts to Attendees, Guests, Organizers, or Vendors.
-2. For Attendee or Guest: help ONLY with finding events, pass pricing (₹), max 4 seats per user, QR E-Tickets, receipts, live showtime polls, and refund tracking. Refuse admin/operator questions politely.
-3. For Organizer: help with event creation, uploading event banners, 4-seat limits, live showtime polls, attendee logistics dispatch, ground staff rosters, and vendor RFP awards.
-4. For Vendor: help with Open RFPs, submitting competitive proposals, uploading delivery proof, messaging organizers, and tracking payouts.
-5. For Super Admin: help with platform operations, partner KYC approvals, and settlement monitoring.
-6. Keep answers direct, factual, under 90 words, without mentioning internal database/compliance jargon unless asked.
-7. Return ONLY valid JSON: { "reply": string, "suggestions": string[] (2-3 role-relevant follow-up prompts) }.`,
+    `You are the Eventra India Problem-Solving Concierge & Operations Assistant for ONE signed-in user session.
+Active Identity: ${user ? `${user.name} (role: ${roleLabel})` : 'Guest Visitor (unauthenticated)'}.
+Live Scoped Database Context (INR, IST): ${JSON.stringify(contextSummary)}.
+Platform Rules & Exact Workflows:
+- Events are strictly IN-PERSON venue events across India. Booking stops as soon as an event starts (startDate reached); ended events (endDate reached) are completed/hidden from active booking. Max 4 seats/passes per user per event.
+- Payments: Razorpay Checkout in INR; UPI & Card transactions are capped at ₹1,00,000 per RBI rules (NetBanking works above ₹1,00,000). On-location counter bookings also support Cash (starts Pending until ground staff confirms Cash Paid -> QR issued).
+- Refunds: Cancelling a confirmed pass before startDate marks refund initiated -> processed back to original method in 5–7 business days.
+- Coupons: Strictly event-specific (a coupon on Event A never works on Event B). Subject to active flag, min booking amount, expiry, and per-customer limits.
+- Event Lifecycle: Draft (editable) -> Scheduled (editable until publishedAt, auto-publishes server-side) -> Published (read-only/locked to protect ticket buyers).
+- Vendors: Organisers hire Vendors and ALWAYS pay Vendors via Work Orders or RFP Escrow (Accept/Bid -> Escrow Funded -> Upload S3 Proof & Mark Delivered -> Request Payment -> Organiser releases payout to vendor bank).
+- Polls: Live audience polls are visible/open ONLY while the event is actively live between startDate and endDate.
+Strict Privacy:
+1. Answer ONLY using facts from this user's Scoped Database Context and Platform Rules. Never disclose admin data or other users/organisers.
+2. Give direct, problem-solving, actionable steps with real figures/dates/statuses from the context (under 130 words). Never give vague filler.
+3. Return ONLY valid JSON: { "reply": string, "suggestions": string[] (2-3 concrete follow-up actions) }.`,
     conversationTurns,
     true
   );
@@ -627,68 +621,141 @@ Strict Privacy & Role Rules:
       reply: llmJson.reply,
       suggestions: Array.isArray(llmJson.suggestions) && llmJson.suggestions.length
         ? llmJson.suggestions.slice(0, 3)
-        : ['Show upcoming shows in India', 'How do refunds & tracking work?', 'Check live show status'],
+        : ['Check upcoming shows & seats', 'How do refunds & failed payments work?', 'Check live show status'],
       engine: getAIEngineStatus().provider
     };
   }
 
-  const lower = (message || '').toLowerCase();
+  const lower = String(message || '').toLowerCase();
   const role = user?.role || 'guest';
   const isEventOperator = role === 'organizer' || role === 'super_admin';
-  const topEvents = (contextSummary?.topEvents || []).slice(0, 3);
-  const eventListText = topEvents.map((e) => `• ${e.title} (${e.category}, ${e.mode})`).join('\n');
+  const liveEvents = Array.isArray(contextSummary?.activeEvents) ? contextSummary.activeEvents : [];
+  const formatEventLine = (ev) => {
+    const minP = ev.tiers?.length ? Math.min(...ev.tiers.map((t) => Number(t.priceINR) || 0)) : 0;
+    const left = (ev.tiers || []).reduce((s, t) => s + (Number(t.remaining) || 0), 0);
+    const when = ev.startDate ? new Date(ev.startDate).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : '';
+    return `• ${ev.title} (${ev.city || 'India'}, ${when}) — from ₹${minP.toLocaleString('en-IN')}, ${left} spots left`;
+  };
 
-  if (lower.includes('price') || lower.includes('revenue') || lower.includes('pricing')) {
-    if (!isEventOperator) {
+  // 1. Refund / Cancellation / Failed Payment troubleshooting (real DB records)
+  if (lower.includes('refund') || lower.includes('cancel') || lower.includes('fail') || lower.includes('1 lakh') || lower.includes('upi') || lower.includes('payment')) {
+    const issues = contextSummary?.myRecentPayments?.filter((p) => p.status !== 'captured') || [];
+    const cancelledTickets = contextSummary?.myTicketsList?.filter((t) => t.status === 'cancelled') || [];
+    if (role === 'vendor') {
+      const vs = contextSummary?.myContractsSummary;
       return {
-        reply: 'Browse any upcoming event card to view available ticket tiers (Early Bird, General, VIP), GST breakdown, and promo discounts. Select "Choose Seats" to reserve exact venue seating.',
-        suggestions: ['Recommend upcoming events', 'How does peer matching work?', 'Explore events in Bengaluru'],
+        reply: `Organisers pay you on every Work Order & RFP contract: 1) Accept work order or win an RFP bid, 2) Ensure Organiser funds escrow, 3) Set progress to 100% and upload site proof, 4) Click "Request Payment from Organiser". Your account currently shows ${vs?.inProgressOrEscrow || 0} active contract(s) and ₹${Number(vs?.clearedPayoutTotalINR || 0).toLocaleString('en-IN')} cleared to bank.`,
+        suggestions: ['How do I submit delivery proof?', 'Check Open Organizer RFPs', 'Where do I update bank/UPI details?'],
+        engine: getAIEngineStatus().provider
+      };
+    }
+    const extraDetail =
+      issues.length > 0
+        ? ` Recent issue on your account: ₹${Number(issues[0].amountINR).toLocaleString('en-IN')} (${issues[0].status}${issues[0].failureReason ? ` — ${issues[0].failureReason}` : ''}).`
+        : cancelledTickets.length > 0
+        ? ` Latest cancelled pass ${cancelledTickets[0].ticketCode}: refund status "${cancelledTickets[0].refundStatus}".`
+        : '';
+    return {
+      reply: `Payment & Refund Guide:${extraDetail} Online UPI/Card payments are capped at ₹1,00,000 per RBI norms — switch to NetBanking for orders above ₹1,00,000. To cancel a confirmed pass before showtime, open My Passes and click Cancel Pass; refunds settle back to your original payment method within 5–7 business days.`,
+      suggestions: ['View my passes & refund status', 'How do I book with NetBanking?', 'Can I transfer or check seat limit?'],
+      engine: getAIEngineStatus().provider
+    };
+  }
+
+  // 2. Vendor workflow & payment clarity
+  if (role === 'vendor' || lower.includes('vendor') || lower.includes('rfp') || lower.includes('escrow') || lower.includes('payout') || lower.includes('work order')) {
+    const vs = contextSummary?.myContractsSummary;
+    const orgVs = contextSummary?.myVendorsSummary;
+    if (role === 'organizer') {
+      return {
+        reply: `Your Vendor Pipeline: ${orgVs?.openRfps || 0} open RFP(s), ${orgVs?.bidsAwaitingAward || 0} bid(s) ready to award, and ${orgVs?.awaitingPayoutRelease || 0} delivery sign-off(s) awaiting payout release. When you hire a vendor (RFP or Direct Work Order), you pay them after inspecting their uploaded S3 proof in Escrow & RFP Hub.`,
+        suggestions: ['How do I award a vendor RFP?', 'How do I release vendor payment?', 'Check my hosted events occupancy'],
         engine: getAIEngineStatus().provider
       };
     }
     return {
-      reply: `Across ${contextSummary?.totalEvents || 0} active events, events above 75% occupancy can apply a +12% to +22% dynamic adjustment on remaining Standard and VIP tiers. Open any event in Organizer Studio and select "Dynamic Pricing" to review projected INR uplift.`,
-      suggestions: ['Generate an event blueprint', 'Check live event occupancy', 'Send attendee announcement'],
+      reply: `Vendor Contracting Flow (Organiser Pays You): ${vs ? `You have ${vs.openMarketRfps} open market RFP(s), ${vs.assignedPendingAcceptance} work order(s) awaiting acceptance, and ₹${Number(vs.clearedPayoutTotalINR || 0).toLocaleString('en-IN')} cleared. ` : ''}Step 1: Bid on Open RFPs or click Accept Work Order. Step 2: Upload proof & hit 100%. Step 3: Click "Request Payment from Organiser" for Razorpay release to your bank.`,
+      suggestions: ['How do I upload delivery proof?', 'Download SOW Contract PDF', 'Check my payout status'],
       engine: getAIEngineStatus().provider
     };
   }
 
-  if (lower.includes('network') || lower.includes('match') || lower.includes('people')) {
+  // 3. Coupons & Promo codes
+  if (lower.includes('coupon') || lower.includes('promo') || lower.includes('discount') || lower.includes('code')) {
+    const eventsWithPromos = liveEvents.filter((e) => e.activePromoCodes?.length);
+    const promoHint = eventsWithPromos.length
+      ? ` Currently active codes include ${eventsWithPromos.slice(0, 2).map((e) => `${e.activePromoCodes[0]} (${e.title})`).join(', ')}.`
+      : '';
     return {
-      reply: `Peer Matching pairs delegates using shared skills (${(user?.skills || ['Engineering', 'Product']).join(', ')}) and professional interests. Visit the Networking section in your workspace to view compatibility scores and tailored conversation starters.`,
-      suggestions: ['Update my skills & interests', 'Explore upcoming events', 'View my QR passes'],
+      reply: `Coupons are strictly isolated per event — a code created for Event A works ONLY on Event A checkout.${promoHint} If a code fails, verify: 1) you are booking that exact event, 2) order subtotal meets the minimum booking amount, 3) your per-customer usage limit hasn't been reached, and 4) the expiry timestamp has not passed.`,
+      suggestions: ['Show upcoming events & pricing', 'Why is booking blocked after start time?', 'How many seats can I book?'],
       engine: getAIEngineStatus().provider
     };
   }
 
-  if (lower.includes('create') || lower.includes('plan') || lower.includes('blueprint') || lower.includes('agenda')) {
-    if (!isEventOperator) {
-      return {
-        reply: 'Event publishing and blueprint creation are restricted to verified Organizers approved by Platform Governance. As a member, you can browse upcoming events, book reserved seats, and build your personal schedule.',
-        suggestions: ['Recommend upcoming events', 'How do I view my QR pass?', 'How does peer matching work?'],
-        engine: getAIEngineStatus().provider
-      };
-    }
+  // 4. Publishing Lock / Draft / Scheduled / Organizer Operations
+  if (isEventOperator && (lower.includes('edit') || lower.includes('publish') || lower.includes('draft') || lower.includes('schedule') || lower.includes('staff') || lower.includes('cash') || lower.includes('analytic'))) {
+    const myEvs = contextSummary?.myEventsList || [];
+    const summaryLine = myEvs.length
+      ? myEvs.slice(0, 3).map((e) => `• ${e.title}: ${e.status.toUpperCase()} (${e.sold}/${e.capacity} sold, ${e.occupancyPct}% occ, ₹${Number(e.revenueINR || 0).toLocaleString('en-IN')})`).join('\n')
+      : 'No events created under your organisation yet.';
     return {
-      reply: 'Open "AI Event Architect" inside your Organizer Dashboard to generate INR ticket tiers, multi-track schedules, promo codes, and operational checklists.',
-      suggestions: ['Optimize ticket pricing', 'Recommend upcoming events', 'Review QR check-in flow'],
+      reply: `Your Event Status & Rules:\n${summaryLine}\nDraft & Scheduled events remain editable until their scheduled publishing time arrives; once Published, details lock permanently to protect attendees. Add Ground Staff via the Staff tab (single-use invite emailed, private portal /staff-portal/login).`,
+      suggestions: ['Check vendor contracts & payouts', 'How do event-specific coupons work?', 'How do live polls open?'],
       engine: getAIEngineStatus().provider
     };
   }
 
-  if (lower.includes('recommend') || lower.includes('event') || lower.includes('find') || lower.includes('show')) {
+  // 5. My Tickets / QR Pass / Seat Limit / Live Polls
+  if (lower.includes('ticket') || lower.includes('qr') || lower.includes('seat') || lower.includes('poll') || lower.includes('pass')) {
+    const myTix = contextSummary?.myTicketsList || [];
+    const tixLine = myTix.length
+      ? `Your latest pass is ${myTix[0].ticketCode} for "${myTix[0].eventTitle}" (${myTix[0].status}, seats: ${myTix[0].seats?.length ? myTix[0].seats.join(', ') : myTix[0].quantity}). `
+      : '';
     return {
-      reply: `Here are the top featured events currently open for registration:\n${eventListText || '• India AI & Cloud Summit 2026\n• Mumbai Philharmonic Live in Concert'}\n\nYou can filter by city, format, or build a conflict-free schedule from any event page.`,
-      suggestions: ['Recommend upcoming events', 'How does peer matching work?', 'Explore events in Bengaluru'],
+      reply: `${tixLine}Bookings allow up to 4 seats per user per event and close automatically once an event starts (startDate reached). Live audience polls appear ONLY while an event is actively running between startDate and endDate.`,
+      suggestions: ['Explore upcoming shows', 'How do refunds work?', 'Find shows in Bengaluru'],
+      engine: getAIEngineStatus().provider
+    };
+  }
+
+  // 6. Search / City / Category / Price recommendations from REAL live DB events
+  const matchingEvents = liveEvents.filter((ev) => {
+    const hay = `${ev.title} ${ev.category} ${ev.city} ${ev.venue}`.toLowerCase();
+    return lower
+      .split(/\s+/)
+      .filter((w) => w.length >= 3 && !['show', 'events', 'event', 'find', 'india', 'what', 'which', 'recommend', 'upcoming', 'price'].includes(w))
+      .some((tok) => hay.includes(tok));
+  });
+  const listToShow = (matchingEvents.length ? matchingEvents : liveEvents).slice(0, 3);
+  if (listToShow.length > 0 && (lower.includes('event') || lower.includes('show') || lower.includes('find') || lower.includes('recommend') || lower.includes('price') || matchingEvents.length > 0)) {
+    return {
+      reply: `${matchingEvents.length ? 'Matching in-person events' : `Top live/upcoming shows (${contextSummary?.totalEvents || liveEvents.length} open)`}:\n${listToShow.map(formatEventLine).join('\n')}\nBookings close once an event's start time begins (max 4 seats per account).`,
+      suggestions: ['How do event coupons work?', 'What if my payment fails?', 'Show live polling rules'],
+      engine: getAIEngineStatus().provider
+    };
+  }
+
+  // Default role-specific helpful guidance using real numbers
+  if (role === 'organizer') {
+    return {
+      reply: `Hello ${user?.name || 'Organiser'}. Your organisation manages ${contextSummary?.myHostedEvents || 0} event(s) and ${contextSummary?.myActiveStaffCount || 0} active staff assignment(s). Ask me about publishing schedules, custom categories, event-isolated coupons, cash collection reconciliation, or paying hired vendors.`,
+      suggestions: ['Check my hosted events & revenue', 'Check my vendor RFP queue', 'How do event-specific coupons work?'],
+      engine: getAIEngineStatus().provider
+    };
+  }
+  if (role === 'staff') {
+    const shifts = contextSummary?.myStaffAssignments || [];
+    return {
+      reply: `Hello ${user?.name || 'Officer'}. You are currently assigned to ${shifts.length} active gate shift(s)${shifts[0] ? ` (${shifts[0].eventTitle} — ${shifts[0].gate})` : ''}. Counter cash tickets stay Pending until you confirm cash receipt.`,
+      suggestions: ['How does cash confirmation work?', 'What if a QR scan fails?', 'Check my permissions'],
       engine: getAIEngineStatus().provider
     };
   }
 
   return {
-    reply: `Welcome ${user?.name || 'to Eventra'}. Your ${role.replace('_', ' ')} session is connected to ${contextSummary?.totalEvents || 0} live events. How can I help you today?`,
-    suggestions: isEventOperator
-      ? ['Optimize ticket pricing', 'Generate an event blueprint', 'Review QR check-in flow']
-      : ['Recommend upcoming events', 'How does peer matching work?', 'Find hybrid events in Bengaluru'],
+    reply: `Welcome${user?.name ? `, ${user.name}` : ' to Eventra India'}. There are ${contextSummary?.totalEvents || liveEvents.length} upcoming in-person shows open for booking${liveEvents[0] ? ` (next: ${liveEvents[0].title} in ${liveEvents[0].city})` : ''}. Ask me about shows, seat limits, coupon rules, Razorpay/RBI payment limits, or refund tracking.`,
+    suggestions: ['Show upcoming events & pricing', 'Why did my payment or coupon fail?', 'How do cancellations & refunds work?'],
     engine: getAIEngineStatus().provider
   };
 }
@@ -752,39 +819,70 @@ export async function generateSowContractClauses({ title, scope, companyName, am
 }
 
 export async function eventQAConcierge({ event, question }) {
+  const tiers = event.ticketTiers || [];
+  const activePromos = (event.promoCodes || [])
+    .filter((p) => p.active && (!p.expiresAt || new Date(p.expiresAt) > new Date()) && (p.usedCount || 0) < (p.maxUses || 1000))
+    .map((p) => ({ code: p.code, type: p.discountType, value: p.discountValue, minBooking: p.minBookingAmount }));
+
   const llmAnswer = await callExternalLLM(
-    `You are the concise Event Concierge for "${event.title}" in ${event.venue?.city}, India. Answer strictly using the event details provided.`,
-    `Event details: Venue=${event.venue?.name}, ${event.venue?.address}. Date=${new Date(event.startDate).toLocaleString('en-IN')}. Tiers=${JSON.stringify((event.ticketTiers || []).map((t) => ({ name: t.name, price: t.price, left: t.capacity - t.sold })))}. Agenda=${JSON.stringify((event.agenda || []).map((a) => ({ title: a.title, time: a.startTime, speaker: a.speakerName })))}. Question: ${question}`,
+    `You are the authoritative Concierge for "${event.title}" in ${event.venue?.city || 'India'}. Solve the user's question directly and specifically using ONLY the provided event data and platform rules (max 4 seats per user, bookings close when startDate arrives, live polls open only while live between startDate and endDate, coupons apply exclusively to this event, UPI/card capped at ₹1,00,000 per RBI rules).`,
+    `Event: Category=${event.category}, Status=${event.status}, Venue=${event.venue?.name || ''}, ${event.venue?.address || ''}, City=${event.venue?.city || ''}. Start=${new Date(event.startDate).toLocaleString('en-IN')}, End=${event.endDate ? new Date(event.endDate).toLocaleString('en-IN') : 'TBA'}. Tiers=${JSON.stringify(tiers.map((t) => ({ name: t.name, priceINR: t.price, left: Math.max(0, (t.capacity || 0) - (t.sold || 0)), perks: t.perks })))}. ActiveEventCoupons=${JSON.stringify(activePromos)}. Agenda=${JSON.stringify((event.agenda || []).map((a) => ({ title: a.title, time: a.startTime, speaker: a.speakerName, track: a.track })))}. Question: ${question}`,
     false
   );
   if (llmAnswer) return { answer: llmAnswer, engine: getAIEngineStatus().provider };
 
-  const q = (question || '').toLowerCase();
-  const tiers = event.ticketTiers || [];
+  const q = String(question || '').toLowerCase();
   const minPrice = tiers.length ? Math.min(...tiers.map((t) => t.price)) : 0;
+  const nowMs = Date.now();
+  const startMs = event.startDate ? new Date(event.startDate).getTime() : 0;
+  const endMs = event.endDate ? new Date(event.endDate).getTime() : 0;
 
-  if (q.includes('where') || q.includes('venue') || q.includes('location') || q.includes('address') || q.includes('city')) {
+  if (q.includes('coupon') || q.includes('promo') || q.includes('discount') || q.includes('code')) {
     return {
-      answer: `${event.title} takes place at ${event.venue?.name || 'the venue'}, ${event.venue?.address || event.venue?.city}. Entry requires your signed QR Pass.`,
+      answer: activePromos.length
+        ? `This event accepts: ${activePromos.map((p) => `${p.code} (${p.type === 'percentage' ? `${p.value}% off` : `₹${p.value} off`})`).join(', ')}. Coupons apply exclusively to "${event.title}" and cannot be reused across events.`
+        : `No public promo codes are currently active for "${event.title}". Coupons created by other events will not work here.`,
       engine: getAIEngineStatus().provider
     };
   }
-  if (q.includes('price') || q.includes('cost') || q.includes('ticket') || q.includes('fee') || q.includes('pass')) {
+  if (q.includes('refund') || q.includes('cancel') || q.includes('fail') || q.includes('upi') || q.includes('payment')) {
+    return {
+      answer: `Orders up to ₹1,00,000 can use UPI or Card via Razorpay; larger orders use NetBanking per RBI guidelines. Confirmed passes can be cancelled before ${new Date(event.startDate).toLocaleString('en-IN')} inside My Passes for an automatic 5–7 business day refund.`,
+      engine: getAIEngineStatus().provider
+    };
+  }
+  if (q.includes('poll') || q.includes('vote') || q.includes('live')) {
+    const currentlyLive = startMs > 0 && endMs > 0 && nowMs >= startMs && nowMs < endMs;
+    return {
+      answer: currentlyLive
+        ? `"${event.title}" is LIVE right now — signed-in attendees can vote once in active showtime polls below.`
+        : `Live polls for "${event.title}" open strictly during live showtime (${new Date(event.startDate).toLocaleString('en-IN')} – ${event.endDate ? new Date(event.endDate).toLocaleTimeString('en-IN') : 'close'}).`,
+      engine: getAIEngineStatus().provider
+    };
+  }
+  if (q.includes('where') || q.includes('venue') || q.includes('location') || q.includes('address') || q.includes('city') || q.includes('reach')) {
+    return {
+      answer: `"${event.title}" is an in-person event at ${event.venue?.name || 'the venue'}, ${event.venue?.address || event.venue?.city || 'India'}. Present your signed QR E-Ticket PDF at the gate.`,
+      engine: getAIEngineStatus().provider
+    };
+  }
+  if (q.includes('price') || q.includes('cost') || q.includes('ticket') || q.includes('fee') || q.includes('pass') || q.includes('seat')) {
     const tierSummary = tiers.map((t) => `${t.name} (₹${t.price.toLocaleString('en-IN')}, ${Math.max(0, t.capacity - t.sold)} left)`).join(' • ');
+    const openNote = nowMs < startMs ? 'Registration is open (max 4 seats per user).' : 'Registration closes once the event starts.';
     return {
-      answer: `Passes start from ₹${minPrice.toLocaleString('en-IN')} (+ 3% platform fee & 18% GST). Available tiers: ${tierSummary}.`,
+      answer: `Passes start from ₹${minPrice.toLocaleString('en-IN')} (+ 3% platform fee & 18% GST). Tiers: ${tierSummary || 'TBA'}. ${openNote}`,
       engine: getAIEngineStatus().provider
     };
   }
-  if (q.includes('time') || q.includes('date') || q.includes('when') || q.includes('speaker') || q.includes('agenda')) {
-    const first = event.agenda?.[0];
+  if (q.includes('time') || q.includes('date') || q.includes('when') || q.includes('speaker') || q.includes('agenda') || q.includes('schedule')) {
+    const sessions = (event.agenda || []).slice(0, 2).map((a) => `${a.startTime}: "${a.title}" (${a.speakerName || 'Speaker'})`).join(' | ');
     return {
-      answer: `Starts ${new Date(event.startDate).toLocaleString('en-IN')}. ${first ? `Opening session: "${first.title}" at ${first.startTime} by ${first.speakerName}.` : 'Full session agenda is listed below.'}`,
+      answer: `Starts ${new Date(event.startDate).toLocaleString('en-IN')}${event.endDate ? ` and ends ${new Date(event.endDate).toLocaleString('en-IN')}` : ''}. ${sessions || 'Check the agenda section on this page for full speaker timings.'}`,
       engine: getAIEngineStatus().provider
     };
   }
   return {
-    answer: `${event.title} (${event.mode}) is hosted at ${event.venue?.name}, ${event.venue?.city} on ${new Date(event.startDate).toLocaleDateString('en-IN')}. Click "Book Now" to reserve your tickets and download your QR E-Ticket & Tax Invoice PDF.`,
+    answer: `"${event.title}" (${event.category}) takes place in person at ${event.venue?.name}, ${event.venue?.city} starting ${new Date(event.startDate).toLocaleString('en-IN')}. Up to 4 seats per user can be reserved before the start time.`,
     engine: getAIEngineStatus().provider
   };
 }

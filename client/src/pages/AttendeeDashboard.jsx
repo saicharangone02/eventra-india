@@ -228,7 +228,9 @@ export function AttendeeDashboard() {
                           </NeonButton>
                         </>
                       )}
-                      {t.event?._id && (
+                      {t.event?._id &&
+                        t.event.status !== 'completed' &&
+                        (!t.event.endDate || new Date(t.event.endDate).getTime() > Date.now()) && (
                         <Link to={`/events/${t.event._id}`}>
                           <NeonButton size="sm" variant="glass">
                             {t.status === 'cancelled'

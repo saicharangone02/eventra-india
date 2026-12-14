@@ -25,7 +25,7 @@ export function LandingPage({ onOpenCopilot }) {
       .then((res) => {
         const now = Date.now();
         const list = (res.events || []).filter(
-          (ev) => !['draft', 'completed', 'cancelled'].includes(ev.status) && (!ev.endDate || new Date(ev.endDate).getTime() > now)
+          (ev) => !['draft', 'scheduled', 'completed', 'cancelled'].includes(ev.status) && (!ev.endDate || new Date(ev.endDate).getTime() > now)
         );
         setFeaturedEvents(list.slice(0, 3));
         const withSeats = list.find((e) => e.seatMap?.enabled) || list[0] || null;
@@ -48,8 +48,13 @@ export function LandingPage({ onOpenCopilot }) {
   useEffect(() => {
     if (!socket) return;
     const onExpired = () => loadFeatured();
+    const onPublished = () => loadFeatured();
     socket.on('events:expired', onExpired);
-    return () => socket.off('events:expired', onExpired);
+    socket.on('events:published', onPublished);
+    return () => {
+      socket.off('events:expired', onExpired);
+      socket.off('events:published', onPublished);
+    };
   }, [socket, loadFeatured]);
 
   const handleHeroSearch = (e) => {

@@ -64,6 +64,8 @@ const vendorTaskSchema = new mongoose.Schema(
     deliverableNotes: { type: String, default: '' },
     status: { type: String, enum: ['pending', 'in_progress', 'submitted', 'approved'], default: 'pending' },
     dueDate: { type: Date },
+    proposalOpensAt: { type: Date },
+    proposalDeadline: { type: Date },
     stallRent: { type: Number, default: 35000 },
     setupCost: { type: Number, default: 15000 },
     securityDeposit: { type: Number, default: 0 },

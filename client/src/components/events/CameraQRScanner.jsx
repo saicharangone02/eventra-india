@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import {
   Camera, CameraOff, Upload, ShieldCheck, ShieldAlert, CheckCircle2,
-  ScanLine, UserCheck, Armchair
+  ScanLine, UserCheck, Armchair, RotateCcw
 } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
 import { useToast } from '../../context/ToastContext.jsx';
@@ -14,6 +14,17 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
   const fileInputRef = useRef(null);
   const regionId = useRef(`qr-reader-${Math.random().toString(36).slice(2, 7)}`).current;
 
+  // Synchronous locks and latest-value refs prevent 10fps camera frames and stale closures
+  // from firing multiple overlapping API requests or duplicate toast notifications.
+  const verifyingRef = useRef(false);
+  const admittingRef = useRef(false);
+  const lastCameraScanRef = useRef('');
+  const autoAdmitRef = useRef(false);
+  const eventIdRef = useRef(eventId);
+  const gateNameRef = useRef(gateName);
+  const onCheckedInRef = useRef(onCheckedIn);
+  const verifyPayloadRef = useRef(null);
+
   const [cameraActive, setCameraActive] = useState(false);
   const [autoAdmit, setAutoAdmit] = useState(false);
   const [manualInput, setManualInput] = useState('');
@@ -21,6 +32,11 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
   const [admitting, setAdmitting] = useState(false);
   const [verification, setVerification] = useState(null);
   const [lastScannedRaw, setLastScannedRaw] = useState('');
+
+  autoAdmitRef.current = autoAdmit;
+  eventIdRef.current = eventId;
+  gateNameRef.current = gateName;
+  onCheckedInRef.current = onCheckedIn;
 
   const stopCamera = async () => {
     try {
@@ -31,6 +47,7 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
     } catch {
       // ignore
     } finally {
+      lastCameraScanRef.current = '';
       setCameraActive(false);
     }
   };
@@ -41,19 +58,52 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
     };
   }, []);
 
-  const verifyPayload = async (rawData) => {
-    const clean = (rawData || '').trim();
-    if (!clean || verifying) return;
+  const admitTicket = async (overrideRaw) => {
+    const raw = (overrideRaw || lastScannedRaw || verification?.ticket?.ticketCode || '').trim();
+    if (!raw || admittingRef.current) return;
+    admittingRef.current = true;
+    setAdmitting(true);
+    try {
+      const res = await apiRequest('/tickets/check-in', {
+        method: 'POST',
+        body: { codeOrPayload: raw, eventId: eventIdRef.current || undefined, gateName: gateNameRef.current }
+      });
+      toast(res.message, res.alreadyCheckedIn ? 'info' : 'success');
+      setVerification((prev) =>
+        prev
+          ? { ...prev, valid: false, alreadyCheckedIn: true, reason: res.message, ticket: res.ticket }
+          : null
+      );
+      setManualInput('');
+      onCheckedInRef.current?.(res);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      admittingRef.current = false;
+      setAdmitting(false);
+    }
+  };
+
+  const verifyPayload = async (rawData, { source = 'manual' } = {}) => {
+    const clean = String(rawData || '').trim();
+    if (!clean) return;
+    if (verifyingRef.current || admittingRef.current) return;
+    if (source === 'camera' && clean === lastCameraScanRef.current) return;
+
+    verifyingRef.current = true;
+    if (source === 'camera') {
+      lastCameraScanRef.current = clean;
+    }
     setLastScannedRaw(clean);
     setVerifying(true);
     try {
       const res = await apiRequest('/tickets/verify-qr', {
         method: 'POST',
-        body: { codeOrPayload: clean, eventId: eventId || undefined }
+        body: { codeOrPayload: clean, eventId: eventIdRef.current || undefined }
       });
       setVerification(res);
 
-      if (res.valid && autoAdmit) {
+      if (res.valid && autoAdmitRef.current) {
         await admitTicket(clean);
       } else if (!res.valid && !res.alreadyCheckedIn) {
         toast(res.reason || 'Invalid QR pass', 'error');
@@ -65,45 +115,26 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
     } catch (err) {
       toast(err.message, 'error');
     } finally {
+      verifyingRef.current = false;
       setVerifying(false);
     }
   };
 
-  const admitTicket = async (overrideRaw) => {
-    const raw = overrideRaw || lastScannedRaw || verification?.ticket?.ticketCode;
-    if (!raw) return;
-    setAdmitting(true);
-    try {
-      const res = await apiRequest('/tickets/check-in', {
-        method: 'POST',
-        body: { codeOrPayload: raw, eventId: eventId || undefined, gateName }
-      });
-      toast(res.message, res.alreadyCheckedIn ? 'info' : 'success');
-      setVerification((prev) =>
-        prev
-          ? { ...prev, valid: false, alreadyCheckedIn: true, reason: res.message, ticket: res.ticket }
-          : null
-      );
-      setManualInput('');
-      onCheckedIn?.(res);
-    } catch (err) {
-      toast(err.message, 'error');
-    } finally {
-      setAdmitting(false);
-    }
-  };
+  verifyPayloadRef.current = verifyPayload;
 
   const startCamera = async () => {
+    if (cameraActive) return;
     try {
       const html5Qr = new Html5Qrcode(regionId);
       scannerRef.current = html5Qr;
+      lastCameraScanRef.current = '';
       setCameraActive(true);
       await html5Qr.start(
         { facingMode: 'environment' },
         { fps: 10, qrbox: { width: 230, height: 230 } },
         (decodedText) => {
-          if (decodedText && decodedText !== lastScannedRaw) {
-            verifyPayload(decodedText);
+          if (decodedText) {
+            verifyPayloadRef.current?.(decodedText, { source: 'camera' });
           }
         },
         () => {}
@@ -121,12 +152,19 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
       const html5Qr = new Html5Qrcode(regionId);
       const decodedText = await html5Qr.scanFile(file, true);
       html5Qr.clear();
-      verifyPayload(decodedText);
+      await verifyPayload(decodedText, { source: 'file' });
     } catch {
       toast('Could not decode a valid QR code from that image.', 'error');
     } finally {
       e.target.value = '';
     }
+  };
+
+  const handleResetScan = () => {
+    lastCameraScanRef.current = '';
+    setLastScannedRaw('');
+    setVerification(null);
+    setManualInput('');
   };
 
   return (
@@ -144,9 +182,15 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
           )}
 
           <input ref={fileInputRef} type="file" accept="image/*" className="hidden" onChange={handleImageScan} />
-          <NeonButton variant="glass" size="sm" onClick={() => fileInputRef.current?.click()}>
+          <NeonButton variant="glass" size="sm" onClick={() => fileInputRef.current?.click()} disabled={verifying}>
             <Upload className="w-4 h-4" /> Scan QR Image
           </NeonButton>
+
+          {(verification || lastScannedRaw) && (
+            <NeonButton variant="glass" size="sm" onClick={handleResetScan}>
+              <RotateCcw className="w-3.5 h-3.5" /> Scan Next Pass
+            </NeonButton>
+          )}
         </div>
 
         <label className="flex items-center gap-2 text-xs text-[#71717A] cursor-pointer">
@@ -178,7 +222,7 @@ export function CameraQRScanner({ eventId, gateName = 'Main Gate', onCheckedIn }
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              verifyPayload(manualInput);
+              verifyPayload(manualInput, { source: 'manual' });
             }}
             className="flex gap-2"
           >

@@ -14,11 +14,13 @@ import { User } from '../src/models/User.js';
 import { PlatformConfig } from '../src/models/PlatformConfig.js';
 import { Event } from '../src/models/Event.js';
 import { Poll } from '../src/models/Poll.js';
+import { StaffAssignment } from '../src/models/StaffAssignment.js';
 import { VendorTask } from '../src/models/VendorTask.js';
 import { Ticket } from '../src/models/Ticket.js';
 import { Payment } from '../src/models/Payment.js';
 import { DocumentRecord } from '../src/models/DocumentRecord.js';
 import { sweepExpiredEventPolls } from '../src/controllers/interactionController.js';
+import { encodeOtpForStorage } from '../src/utils/security.js';
 
 let server;
 let io;
@@ -107,7 +109,7 @@ before(async () => {
     tagline: 'Enterprise AI & Cloud Architecture in Bengaluru',
     description: 'Flagship live AI and Cloud engineering summit hosted at BIEC Bengaluru.',
     category: 'AI & Tech',
-    mode: 'hybrid',
+    mode: 'in-person',
     status: 'live',
     featured: true,
     moderationStatus: 'approved',
@@ -175,17 +177,17 @@ before(async () => {
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   baseUrl = `http://127.0.0.1:${server.address().port}`;
 
-  const login = async (email, password) => {
+  const login = async (email, password, portal = 'user') => {
     assert.ok(email && password, 'Test credentials must be configured in server/.env');
-    const res = await api('/auth/login', { method: 'POST', body: { email, password } });
+    const res = await api(`/auth/login/${portal}`, { method: 'POST', body: { email, password } });
     assert.equal(res.status, 200, `Login failed for ${email}: ${res.raw}`);
     return res.data;
   };
   [adminAuth, orgAuth, vendorAuth, attendeeAuth] = await Promise.all([
-    login(adminUser.email, credentials.adminPassword),
-    login(orgUser.email, credentials.organizerPassword),
-    login(vendorUser.email, credentials.vendorPassword),
-    login(attendeeUser.email, credentials.attendeePassword)
+    login(adminUser.email, credentials.adminPassword, 'admin'),
+    login(orgUser.email, credentials.organizerPassword, 'organizer'),
+    login(vendorUser.email, credentials.vendorPassword, 'vendor'),
+    login(attendeeUser.email, credentials.attendeePassword, 'user')
   ]);
 });
 
@@ -296,10 +298,10 @@ test('Live stage polls isolate by eventId, require login, stay hidden off-air, a
     await Event.findByIdAndDelete(cancelledEv._id);
   }
 
-  // Ended show hidden on Home (featured=true) yet searchable via search & AI search
+  // Ended show MUST NOT appear on Home, Explore, Search, AI Search, or direct detail endpoint
   const endedSearchShow = await Event.create({
     title: 'Unique Past Tech Confluence 2025',
-    description: 'Ended featured conference for home vs search test',
+    description: 'Ended featured conference must be completely hidden from all pages',
     organizer: orgAuth.user._id,
     status: 'published',
     featured: true,
@@ -310,13 +312,22 @@ test('Live stage polls isolate by eventId, require login, stay hidden off-air, a
     mode: 'in-person'
   });
   try {
-    const homeRes = await api('/events?featured=true');
+    const [homeRes, exploreRes, searchRes, aiSearchRes, detailRes] = await Promise.all([
+      api('/events?featured=true'),
+      api('/events?status=all&includeEnded=true'),
+      api('/events?search=Confluence%202025'),
+      api('/ai/search', { method: 'POST', body: { query: 'Confluence 2025' } }),
+      api(`/events/${endedSearchShow._id}`)
+    ]);
     assert.equal(homeRes.status, 200);
     assert.ok(!(homeRes.data.events || []).some((e) => String(e._id) === String(endedSearchShow._id)), 'Ended event must not appear on Home featured');
-
-    const searchRes = await api('/events?search=Confluence%202025');
+    assert.equal(exploreRes.status, 200);
+    assert.ok(!(exploreRes.data.events || []).some((e) => String(e._id) === String(endedSearchShow._id)), 'Ended event must not appear on Explore');
     assert.equal(searchRes.status, 200);
-    assert.ok((searchRes.data.events || []).some((e) => String(e._id) === String(endedSearchShow._id)), 'Ended event must still appear in Search');
+    assert.ok(!(searchRes.data.events || []).some((e) => String(e._id) === String(endedSearchShow._id)), 'Ended event must not appear in Search');
+    assert.equal(aiSearchRes.status, 200);
+    assert.ok(!(aiSearchRes.data.results || []).some((r) => String(r.event?._id) === String(endedSearchShow._id)), 'Ended event must not appear in AI Search');
+    assert.equal(detailRes.status, 404, 'Ended event detail must return 404');
   } finally {
     await Event.findByIdAndDelete(endedSearchShow._id);
   }
@@ -576,9 +587,12 @@ test('Upload API rejects >1MB files and disallowed MIME types while accepting va
   }
 });
 
-test('Multi-vendor competitive RFP proposal and contract award workflow', async () => {
+test('Multi-vendor competitive RFP proposal window restricts both vendor bidding and organiser acceptance strictly inside configured window', async () => {
   const evRes = await api('/events');
   const liveEv = (evRes.data.events || []).find((e) => e.status === 'live');
+  const now = Date.now();
+
+  // Create RFP with future dedicated proposal window (opens in 2h, closes in 6h)
   const createRes = await api('/vendors/rfps', {
     method: 'POST',
     token: orgAuth.accessToken,
@@ -586,13 +600,35 @@ test('Multi-vendor competitive RFP proposal and contract award workflow', async 
       eventId: liveEv._id,
       deliverableTitle: 'Competitive Test Lighting Rig',
       shopCategory: 'Stage & AV Production',
-      budgetEstimate: 75000
+      budgetEstimate: 75000,
+      proposalOpensAt: new Date(now + 2 * 3600_000).toISOString(),
+      proposalDeadline: new Date(now + 6 * 3600_000).toISOString()
     }
   });
   assert.equal(createRes.status, 201);
   const rfpId = createRes.data.rfp._id;
 
   try {
+    // Bidding BEFORE proposal window opens MUST be rejected (400)
+    const earlyBid = await api(`/vendors/rfps/${rfpId}/bid`, {
+      method: 'POST',
+      token: vendorAuth.accessToken,
+      body: { bidAmount: 68000, proposedDays: 5 }
+    });
+    assert.equal(earlyBid.status, 400);
+
+    // Organiser opens the dedicated proposal window right now
+    const openWin = await api(`/vendors/rfps/${rfpId}/proposal-window`, {
+      method: 'PATCH',
+      token: orgAuth.accessToken,
+      body: {
+        proposalOpensAt: new Date(now - 60_000).toISOString(),
+        proposalDeadline: new Date(now + 2 * 3600_000).toISOString()
+      }
+    });
+    assert.equal(openWin.status, 200);
+
+    // Vendor CAN submit proposal inside dedicated window
     const bidRes = await api(`/vendors/rfps/${rfpId}/bid`, {
       method: 'POST',
       token: vendorAuth.accessToken,
@@ -602,6 +638,31 @@ test('Multi-vendor competitive RFP proposal and contract award workflow', async 
     assert.equal(bidRes.data.rfp.proposals.length, 1);
 
     const proposalId = bidRes.data.rfp.proposals[0]._id;
+
+    // Simulate expired deadline in DB: organiser accepting AFTER deadline closes MUST fail (400)
+    await VendorTask.updateOne({ _id: rfpId }, { $set: { proposalDeadline: new Date(Date.now() - 60_000) } });
+    const expiredBid = await api(`/vendors/rfps/${rfpId}/bid`, {
+      method: 'POST',
+      token: vendorAuth.accessToken,
+      body: { bidAmount: 66000, proposedDays: 5 }
+    });
+    assert.equal(expiredBid.status, 400);
+
+    const expiredAward = await api(`/vendors/rfps/${rfpId}/award`, {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { proposalId }
+    });
+    assert.equal(expiredAward.status, 400);
+
+    // Organiser extends window back open and accepts proposal inside dedicated time
+    const reopenWin = await api(`/vendors/rfps/${rfpId}/proposal-window`, {
+      method: 'PATCH',
+      token: orgAuth.accessToken,
+      body: { proposalDeadline: new Date(Date.now() + 2 * 3600_000).toISOString() }
+    });
+    assert.equal(reopenWin.status, 200);
+
     const awardRes = await api(`/vendors/rfps/${rfpId}/award`, {
       method: 'POST',
       token: orgAuth.accessToken,
@@ -628,7 +689,7 @@ test('Forgot password OTP flow resets password cleanly and restores original cre
     await User.updateOne(
       { email: attendeeEmail },
       {
-        resetPasswordOtpHash: crypto.createHash('sha256').update(otp).digest('hex'),
+        resetPasswordOtpHash: encodeOtpForStorage(otp, env.nodeEnv),
         resetPasswordOtpExpires: new Date(Date.now() + 15 * 60 * 1000)
       }
     );
@@ -676,19 +737,61 @@ test('Forgot password OTP flow resets password cleanly and restores original cre
 
 test('Promo validation, waitlist notification, and signed Razorpay webhook capture work end-to-end', async () => {
   const evRes = await api('/events');
-  const liveEv = (evRes.data.events || []).find((e) => e.status === 'live');
-  assert.ok(liveEv);
+  const cutoffThreshold = Date.now() + 6 * 3600 * 1000;
+  const openEv = (evRes.data.events || []).find(
+    (e) => e.status === 'published' && new Date(e.startDate).getTime() > cutoffThreshold
+  );
+  assert.ok(openEv);
 
-  // 1. Add and validate promo code
+  // Events starting within 6 hours must reject online bookings, waitlist joins, and bulk passes
+  const cutoffEv = await Event.create({
+    title: 'Within Cutoff Summit',
+    description: 'Temp event starting inside 6-hour booking cutoff window',
+    organizer: orgAuth.user._id,
+    status: 'published',
+    moderationStatus: 'approved',
+    startDate: new Date(Date.now() + 3 * 3600 * 1000),
+    endDate: new Date(Date.now() + 7 * 3600 * 1000),
+    venue: { name: 'KTPO Hall', city: 'Bengaluru', country: 'India' },
+    ticketTiers: [{ name: 'Delegate', price: 1499, capacity: 40, sold: 0 }]
+  });
+  try {
+    const cutoffBook = await api('/tickets/book', {
+      method: 'POST',
+      token: attendeeAuth.accessToken,
+      body: { eventId: cutoffEv._id, tierId: cutoffEv.ticketTiers[0]._id, quantity: 1 }
+    });
+    assert.equal(cutoffBook.status, 400);
+    assert.match(cutoffBook.data.message || '', /6 hours/i);
+
+    const cutoffOrder = await api('/payments/create-order', {
+      method: 'POST',
+      token: attendeeAuth.accessToken,
+      body: { eventId: cutoffEv._id, tierId: cutoffEv.ticketTiers[0]._id, quantity: 1, paymentMethod: 'razorpay' }
+    });
+    assert.equal(cutoffOrder.status, 400);
+    assert.match(cutoffOrder.data.message || '', /6 hours/i);
+
+    const cutoffBulk = await api('/tickets/bulk-book', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { eventId: cutoffEv._id, tierId: cutoffEv.ticketTiers[0]._id, quantity: 2 }
+    });
+    assert.equal(cutoffBulk.status, 400);
+  } finally {
+    await Event.findByIdAndDelete(cutoffEv._id);
+  }
+
+  // 1. Add and validate promo code on open upcoming event (> 6h before startDate)
   const testCode = 'FREEFIT15';
-  const addPromo = await api(`/events/${liveEv._id}/promos`, {
+  const addPromo = await api(`/events/${openEv._id}/promos`, {
     method: 'POST',
     token: orgAuth.accessToken,
     body: { code: testCode, discountPercent: 15, maxUses: 5, active: true }
   });
   assert.equal(addPromo.status, 201);
 
-  const checkPromo = await api(`/events/${liveEv._id}/promo-validate`, {
+  const checkPromo = await api(`/events/${openEv._id}/promo-validate`, {
     method: 'POST',
     token: attendeeAuth.accessToken,
     body: { code: testCode }
@@ -697,10 +800,10 @@ test('Promo validation, waitlist notification, and signed Razorpay webhook captu
   assert.equal(checkPromo.data.promo.discountPercent, 15);
 
   // 2. Join waitlist & confirm
-  const waitRes = await api(`/events/${liveEv._id}/waitlist`, {
+  const waitRes = await api(`/events/${openEv._id}/waitlist`, {
     method: 'POST',
     token: attendeeAuth.accessToken,
-    body: { tierName: liveEv.ticketTiers[0].name, seatsRequested: 1 }
+    body: { tierName: openEv.ticketTiers[0].name, seatsRequested: 1 }
   });
   assert.ok([200, 201].includes(waitRes.status));
 
@@ -712,11 +815,11 @@ test('Promo validation, waitlist notification, and signed Razorpay webhook captu
   assert.equal(badWebhook.status, 401);
 
   // 4. Create order and capture via valid HMAC-SHA256 Razorpay webhook
-  const tier = liveEv.ticketTiers[0];
+  const tier = openEv.ticketTiers[0];
   const orderRes = await api('/payments/create-order', {
     method: 'POST',
     token: adminAuth.accessToken,
-    body: { eventId: liveEv._id, tierId: tier._id, quantity: 1, promoCode: testCode }
+    body: { eventId: openEv._id, tierId: tier._id, quantity: 1, promoCode: testCode }
   });
   assert.equal(orderRes.status, 201);
 
@@ -761,7 +864,7 @@ test('Promo validation, waitlist notification, and signed Razorpay webhook captu
   }
   await Payment.findByIdAndDelete(orderRes.data.paymentId);
   await Event.updateOne(
-    { _id: liveEv._id },
+    { _id: openEv._id },
     {
       $pull: {
         promoCodes: { code: testCode },
@@ -784,7 +887,7 @@ test('Partner forgot password and KYC document update lock access until Super Ad
     await User.updateOne(
       { email: vendorEmail },
       {
-        resetPasswordOtpHash: crypto.createHash('sha256').update(partnerOtp).digest('hex'),
+        resetPasswordOtpHash: encodeOtpForStorage(partnerOtp, env.nodeEnv),
         resetPasswordOtpExpires: new Date(Date.now() + 15 * 60 * 1000)
       }
     );
@@ -795,7 +898,7 @@ test('Partner forgot password and KYC document update lock access until Super Ad
   });
   assert.equal(rRes.status, 200);
 
-  const reLogin = await api('/auth/login', {
+  const reLogin = await api('/auth/login/vendor', {
     method: 'POST',
     body: { email: vendorEmail, password: '739204' }
   });
@@ -942,15 +1045,16 @@ test('Event creation enforces valid date/time and auto-removes expired shows fro
 });
 
 test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch onboarding email, and support manual counter pass issuance', async () => {
+  const openEvent = await Event.findOne({ title: 'Mumbai Symphonic Upcoming Gala' });
   const liveEvent = await Event.findOne({ title: 'India AI & Cloud Summit 2026' });
-  assert.ok(liveEvent, 'Live test event must exist');
+  assert.ok(openEvent && liveEvent, 'Test events must exist');
 
   // 1. Vendor and Attendee accounts must be blocked from assigning/creating ground staff (403)
   const vendorAttempt = await api('/staff/assign', {
     method: 'POST',
     token: vendorAuth.accessToken,
     body: {
-      eventId: liveEvent._id,
+      eventId: openEvent._id,
       name: 'Unauthorized Vendor Staff',
       email: 'unauth.vendor.staff@eventra.in',
       staffRole: 'Box Office / Manual Counter',
@@ -963,7 +1067,7 @@ test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch on
     method: 'POST',
     token: attendeeAuth.accessToken,
     body: {
-      eventId: liveEvent._id,
+      eventId: openEvent._id,
       name: 'Unauthorized Attendee Staff',
       email: 'unauth.attendee.staff@eventra.in',
       staffRole: 'Gate Scanner',
@@ -972,58 +1076,83 @@ test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch on
   });
   assert.equal(attendeeAttempt.status, 403);
 
-  // 2. Organizer creates a Ground Staff member with Box Office / Manual Counter duties
+  // 2. Organizer invites a Ground Staff member without plaintext passwords & grants Box Office permissions
   const staffEmail = `counter.staff.${Date.now()}@eventra.in`;
-  const staffPassword = '582914';
   const orgAssign = await api('/staff/assign', {
     method: 'POST',
     token: orgAuth.accessToken,
     body: {
-      eventId: liveEvent._id,
+      eventId: openEvent._id,
       name: 'Vikramaditya Nair',
       email: staffEmail,
       phone: '+91 98200 11223',
-      password: staffPassword,
       staffRole: 'Box Office / Manual Counter',
       assignedGate: 'Box Office Counter 1',
       shiftStart: '08:30 AM',
       shiftEnd: '06:30 PM',
+      permissions: ['on_location_booking', 'cash_collection', 'cash_confirmation', 'qr_verification', 'attendance_management', 'view_bookings'],
       counterNotes: 'Verify photo ID for walk-in delegates before admitting.'
     }
   });
   assert.equal(orgAssign.status, 201);
   assert.equal(orgAssign.data.emailSent, true);
+  assert.equal('inviteToken' in orgAssign.data, false, 'Must not expose raw invitation token in API JSON');
+  assert.equal('password' in orgAssign.data, false);
   assert.equal(orgAssign.data.assignment.staffRole, 'Box Office / Manual Counter');
   assert.equal(orgAssign.data.assignment.counterNotes, 'Verify photo ID for walk-in delegates before admitting.');
 
-  // 2b. Organizer mails fresh credentials & login link afterward from the roster
-  const vendorMailAttempt = await api(`/staff/${orgAssign.data.assignment._id}/send-credentials`, {
+  // Unactivated staff cannot log in before setting password via activation token
+  const unactivatedLogin = await api('/auth/login/staff', {
+    method: 'POST',
+    body: { email: staffEmail, password: 'AnyPassword123' }
+  });
+  assert.equal(unactivatedLogin.status, 403);
+
+  // Set deterministic single-use token to exercise /auth/staff/invite/:token + /auth/staff/activate
+  const rawInviteTok = crypto.randomBytes(24).toString('hex');
+  await StaffAssignment.updateOne(
+    { _id: orgAssign.data.assignment._id },
+    {
+      $set: {
+        inviteTokenHash: crypto.createHash('sha256').update(rawInviteTok).digest('hex'),
+        inviteTokenExpiresAt: new Date(Date.now() + 3600_000)
+      }
+    }
+  );
+
+  const inviteInfoRes = await api(`/auth/staff/invite/${rawInviteTok}`);
+  assert.equal(inviteInfoRes.status, 200);
+  assert.equal(inviteInfoRes.data.invite.staffEmail, staffEmail);
+
+  const staffChosenPassword = 'Staff@Secure2026!';
+  const activateRes = await api('/auth/staff/activate', {
+    method: 'POST',
+    body: { token: rawInviteTok, password: staffChosenPassword }
+  });
+  assert.equal(activateRes.status, 200);
+
+  // Single-use link must reject reuse
+  const reuseActivateRes = await api('/auth/staff/activate', {
+    method: 'POST',
+    body: { token: rawInviteTok, password: staffChosenPassword }
+  });
+  assert.equal(reuseActivateRes.status, 400);
+
+  // 2b. Resend invite link blocked for unauthorized role
+  const vendorMailAttempt = await api(`/staff/${orgAssign.data.assignment._id}/resend-invite`, {
     method: 'POST',
     token: vendorAuth.accessToken,
-    body: { resetPassword: true }
+    body: { customMessage: 'Unauthorized' }
   });
   assert.equal(vendorMailAttempt.status, 403);
 
-  const rotatedStaffPassword = '649201';
-  const mailCredsRes = await api(`/staff/${orgAssign.data.assignment._id}/send-credentials`, {
+  const mailCredsRes = await api(`/staff/${orgAssign.data.assignment._id}/resend-invite`, {
     method: 'POST',
     token: orgAuth.accessToken,
-    body: {
-      resetPassword: true,
-      temporaryPassword: rotatedStaffPassword,
-      customMessage: 'Report at Box Office Counter 1 at 08:15 AM.'
-    }
+    body: { customMessage: 'Report at Box Office Counter 1 at 08:15 AM.' }
   });
   assert.equal(mailCredsRes.status, 200);
   assert.equal(mailCredsRes.data.emailDelivery?.sent, true);
-  assert.ok(mailCredsRes.data.assignment?.lastCredentialsEmailedAt);
-
-  // Old password should no longer authenticate; newly emailed password works
-  const staleStaffLogin = await api('/auth/login', {
-    method: 'POST',
-    body: { email: staffEmail, password: staffPassword }
-  });
-  assert.equal(staleStaffLogin.status, 401);
 
   // 3. Super Admin can also create a Ground Staff account directly
   const adminStaffEmail = `admin.staff.${Date.now()}@eventra.in`;
@@ -1045,10 +1174,10 @@ test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch on
   assert.equal(adminCreateStaff.status, 201);
   assert.equal(adminCreateStaff.data.user.role, 'staff');
 
-  // 4. Ground staff logs in with newly emailed credentials and issues a manual counter walk-in pass + looks up tickets
-  const staffLogin = await api('/auth/login', {
+  // 4. Activated staff logs in via dedicated staff login portal
+  const staffLogin = await api('/auth/login/staff', {
     method: 'POST',
-    body: { email: staffEmail, password: rotatedStaffPassword }
+    body: { email: staffEmail, password: staffChosenPassword }
   });
   assert.equal(staffLogin.status, 200);
   assert.equal(staffLogin.data.user.role, 'staff');
@@ -1058,18 +1187,77 @@ test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch on
   assert.equal(myAssignments.status, 200);
   assert.ok(myAssignments.data.assignments.some((a) => a.assignedGate === 'Box Office Counter 1'));
 
-  const tierId = liveEvent.ticketTiers[0]._id;
-  const issueRes = await api('/staff/counter-issue', {
+  const tierId = openEvent.ticketTiers[0]._id;
+
+  // 4-pre. Counter booking inside the 6-hour cutoff window must be rejected (400)
+  const liveStaffAssign = await api('/staff/assign', {
+    method: 'POST',
+    token: orgAuth.accessToken,
+    body: {
+      eventId: liveEvent._id,
+      name: 'Vikramaditya Nair',
+      email: staffEmail,
+      staffRole: 'Box Office / Manual Counter',
+      assignedGate: 'Main Entry Desk'
+    }
+  });
+  assert.equal(liveStaffAssign.status, 201);
+
+  const cutoffCounterRes = await api('/staff/counter-issue', {
     method: 'POST',
     token: staffToken,
     body: {
       eventId: liveEvent._id,
+      tierId: liveEvent.ticketTiers[0]._id,
+      fullName: 'Cutoff Walk-in Blocked',
+      phone: '+91 98111 44099',
+      quantity: 1,
+      paymentMethod: 'cash',
+      cashCollected: true
+    }
+  });
+  assert.equal(cutoffCounterRes.status, 400);
+
+  // 4a. Unconfirmed Cash booking creates Pending payment + pending_payment ticket
+  const pendingCashRes = await api('/staff/counter-issue', {
+    method: 'POST',
+    token: staffToken,
+    body: {
+      eventId: openEvent._id,
+      tierId,
+      fullName: 'Pending Cash Guest',
+      phone: '+91 98111 44000',
+      quantity: 1,
+      paymentMethod: 'cash',
+      cashCollected: false
+    }
+  });
+  assert.equal(pendingCashRes.status, 201);
+  assert.equal(pendingCashRes.data.payment.paymentStatus, 'pending');
+  assert.equal(pendingCashRes.data.ticket.status, 'pending_payment');
+
+  // Confirm Pending cash -> becomes Paid & confirmed
+  const confirmCashRes = await api(`/staff/cash-payments/${pendingCashRes.data.payment._id}/confirm`, {
+    method: 'POST',
+    token: staffToken
+  });
+  assert.equal(confirmCashRes.status, 200);
+  assert.equal(confirmCashRes.data.payment.paymentStatus, 'paid');
+  assert.equal(confirmCashRes.data.ticket.status, 'confirmed');
+
+  // 4b. Confirmed Counter Cash booking -> checked_in immediately
+  const issueRes = await api('/staff/counter-issue', {
+    method: 'POST',
+    token: staffToken,
+    body: {
+      eventId: openEvent._id,
       tierId,
       fullName: 'Walk-in Guest Rao',
       phone: '+91 98111 44556',
       email: 'walkin.guest@example.in',
       quantity: 1,
-      collectionMode: 'cash_at_counter',
+      collectionMode: 'cash',
+      cashCollected: true,
       admitNow: true,
       counterNotes: 'Walk-in delegate verified at Box Office Counter 1'
     }
@@ -1090,11 +1278,28 @@ test('Ground staff accounts are restricted to Organizer/Super Admin, dispatch on
   assert.equal(orgTreasuryRes.status, 200);
   assert.ok(orgTreasuryRes.data.treasury.directCounterCollected >= issueRes.data.payment.totalAmount);
 
-  const lookupRes = await api(`/staff/counter-lookup?eventId=${liveEvent._id}&q=Walk-in`, {
+  const orgCollectionsRes = await api(`/payments/organizer/collections?eventId=${openEvent._id}&method=cash`, {
+    token: orgAuth.accessToken
+  });
+  assert.equal(orgCollectionsRes.status, 200);
+  assert.ok(orgCollectionsRes.data.summary.confirmedCashCollected >= issueRes.data.payment.totalAmount);
+
+  const lookupRes = await api(`/staff/counter-lookup?eventId=${openEvent._id}&q=Walk-in`, {
     token: staffToken
   });
   assert.equal(lookupRes.status, 200);
   assert.ok(lookupRes.data.tickets.some((t) => t.ticketCode === issueRes.data.ticket.ticketCode));
+
+  // 5. Revoking staff access invalidates their active session immediately
+  const revokeRes = await api(`/staff/${orgAssign.data.assignment._id}/revoke`, {
+    method: 'POST',
+    token: orgAuth.accessToken,
+    body: { reason: 'End of shift test' }
+  });
+  assert.equal(revokeRes.status, 200);
+
+  const postRevokeCall = await api('/staff/my-assignments', { token: staffToken });
+  assert.equal(postRevokeCall.status, 401);
 });
 
 test('Security hardening: blocks ReDoS search queries, media path traversal, unauthenticated webhook spoofs, and OTP brute force', async () => {
@@ -1280,4 +1485,369 @@ test('Partner pay-first funnel, post-payment KYC upload, differential upgrade, a
   const hubRes = await api('/admin/financial-hub', { token: adminAuth.accessToken });
   assert.equal(hubRes.status, 200);
   assert.ok(hubRes.data.moneyFlow.subscriptionRevenue >= 17699);
+  assert.deepEqual(hubRes.data.plans.vendorPlans, []);
+
+  // Vendors register with zero subscription fee, go directly to KYC, and follow Super Admin commission %
+  const freeVenEmail = `free.vendor.${Date.now()}@eventra.in`;
+  const venOtpSend = await api('/auth/send-registration-otp', {
+    method: 'POST',
+    body: { email: freeVenEmail, name: 'Kiran Stageworks', role: 'vendor' }
+  });
+  assert.equal(venOtpSend.status, 200);
+  const venOtpVerify = await api('/auth/verify-registration-otp', {
+    method: 'POST',
+    body: { email: freeVenEmail, otp: venOtpSend.data.devPreviewOtp }
+  });
+  const venReg = await api('/auth/partner-register', {
+    method: 'POST',
+    body: {
+      role: 'vendor',
+      name: 'Kiran Stageworks',
+      email: freeVenEmail,
+      password: 'VendorFree@2026',
+      organization: 'Kiran Stageworks India',
+      verificationToken: venOtpVerify.data.verificationToken
+    }
+  });
+  assert.equal(venReg.status, 201);
+  assert.equal(venReg.data.requiresSubscriptionPayment, false);
+  assert.equal(venReg.data.user.partnerPlan?.planKey, undefined);
+
+  const assignVendorPlan = await api(`/admin/users/${venReg.data.user._id}/plan`, {
+    method: 'PATCH',
+    token: adminAuth.accessToken,
+    body: { planKey: 'starter' }
+  });
+  assert.equal(assignVendorPlan.status, 400);
+});
+
+test('Role-separated login portals enforce backend role isolation and draft/scheduled/published locks', async () => {
+  // 1. Organisers, Vendors, and Super Admins cannot log in via normal customer login
+  const [orgViaUser, vendorViaUser, adminViaUser, attendeeViaOrg] = await Promise.all([
+    api('/auth/login', { method: 'POST', body: { email: orgAuth.user.email, password: credentials.organizerPassword } }),
+    api('/auth/login/user', { method: 'POST', body: { email: vendorAuth.user.email, password: credentials.vendorPassword } }),
+    api('/auth/login', { method: 'POST', body: { email: adminAuth.user.email, password: credentials.adminPassword } }),
+    api('/auth/login/organizer', { method: 'POST', body: { email: attendeeAuth.user.email, password: credentials.attendeePassword } })
+  ]);
+  assert.equal(orgViaUser.status, 403);
+  assert.equal(vendorViaUser.status, 403);
+  assert.equal(adminViaUser.status, 403);
+  assert.equal(attendeeViaOrg.status, 403);
+
+  // 2. Draft event -> editable -> Scheduled -> auto-published -> locked read-only
+  const now = Date.now();
+  const draftRes = await api('/events', {
+    method: 'POST',
+    token: orgAuth.accessToken,
+    body: {
+      title: 'Lifecycle Summit Draft',
+      description: 'Draft testing description',
+      category: 'AI & Tech',
+      mode: 'in-person',
+      status: 'draft',
+      startDate: new Date(now + 48 * 3600_000).toISOString(),
+      endDate: new Date(now + 56 * 3600_000).toISOString(),
+      venue: { name: 'Custom Hall X', city: 'Pune' },
+      seatMap: {
+        enabled: true,
+        stageLabel: 'CUSTOM STAGE',
+        layoutType: 'open-floor',
+        sections: [{ name: 'Custom Zone A', tierName: 'Custom Zone A', color: 'cyan', price: 999, rowLabels: ['Z'], seatsPerRow: 6 }]
+      }
+    }
+  });
+  assert.equal(draftRes.status, 201);
+  const createdId = draftRes.data.event._id;
+
+  // Draft must NOT be visible to public / attendees
+  const publicViewDraft = await api(`/events/${createdId}`, { token: attendeeAuth.accessToken });
+  assert.equal(publicViewDraft.status, 404);
+
+  // Schedule for future publish
+  const schedRes = await api(`/events/${createdId}`, {
+    method: 'PUT',
+    token: orgAuth.accessToken,
+    body: {
+      status: 'scheduled',
+      publishedAt: new Date(now + 3600_000).toISOString(),
+      title: 'Lifecycle Summit Scheduled'
+    }
+  });
+  assert.equal(schedRes.status, 200);
+  assert.equal(schedRes.data.event.status, 'scheduled');
+
+  // Simulate publishing timestamp arriving while app was closed, then attempt edit -> rejected
+  await Event.updateOne({ _id: createdId }, { $set: { publishedAt: new Date(now - 2000) } });
+  const editAfterPublish = await api(`/events/${createdId}`, {
+    method: 'PUT',
+    token: orgAuth.accessToken,
+    body: { title: 'Blocked Mutation' }
+  });
+  assert.equal(editAfterPublish.status, 400);
+  assert.equal(editAfterPublish.data.message, 'This event has already been published and can no longer be edited.');
+
+  // Now visible publicly as published
+  const publicViewPublished = await api(`/events/${createdId}`);
+  assert.equal(publicViewPublished.status, 200);
+  assert.equal(publicViewPublished.data.event.status, 'published');
+});
+
+test('Strict organiser & organisation isolation blocks cross-org venues, coupons, bulk passes, QR scans, and analytics', async () => {
+  // Create a second independent approved Organiser (Org B) with a locked venue
+  const orgBEmail = `orgb.isolation.${Date.now()}@eventra.in`;
+  const orgBPass = 'OrgB@Secure123';
+  const orgBDoc = await User.create({
+    name: 'Nikhil Deshpande',
+    email: orgBEmail,
+    password: orgBPass,
+    role: ROLES.ORGANIZER,
+    verificationStatus: 'approved',
+    organization: 'BKC Live Arts & Culture',
+    assignedVenue: { name: 'Jio World Garden, BKC', city: 'Mumbai', address: 'BKC, Mumbai' }
+  });
+  const orgBLogin = await api('/auth/login/organizer', {
+    method: 'POST',
+    body: { email: orgBEmail, password: orgBPass }
+  });
+  assert.equal(orgBLogin.status, 200);
+  const orgBToken = orgBLogin.data.accessToken;
+
+  // 1. Organiser with an assignedVenue cannot create events at a different venue; platform rejects hybrid/virtual modes
+  const [rejectHybrid, rejectVirtual, crossVenueCreate] = await Promise.all([
+    api('/events', {
+      method: 'POST',
+      token: orgBToken,
+      body: {
+        title: 'Hybrid Not Allowed',
+        description: 'Should be rejected',
+        category: 'Music & Culture',
+        mode: 'hybrid',
+        status: 'draft',
+        startDate: new Date(Date.now() + 72 * 3600_000).toISOString(),
+        endDate: new Date(Date.now() + 76 * 3600_000).toISOString(),
+        venue: { name: 'Jio World Garden, BKC', city: 'Mumbai' }
+      }
+    }),
+    api('/events', {
+      method: 'POST',
+      token: orgBToken,
+      body: {
+        title: 'Virtual Not Allowed',
+        description: 'Should be rejected',
+        category: 'Music & Culture',
+        mode: 'virtual',
+        status: 'draft',
+        startDate: new Date(Date.now() + 72 * 3600_000).toISOString(),
+        endDate: new Date(Date.now() + 76 * 3600_000).toISOString(),
+        venue: { name: 'Jio World Garden, BKC', city: 'Mumbai' }
+      }
+    }),
+    api('/events', {
+      method: 'POST',
+      token: orgBToken,
+      body: {
+        title: 'Unauthorized Delhi Show',
+        description: 'Should be rejected due to venue lock',
+        category: 'Music & Culture',
+        mode: 'in-person',
+        status: 'draft',
+        startDate: new Date(Date.now() + 72 * 3600_000).toISOString(),
+        endDate: new Date(Date.now() + 76 * 3600_000).toISOString(),
+        venue: { name: 'Bharat Mandapam Convention Centre', city: 'New Delhi' }
+      }
+    })
+  ]);
+  assert.equal(rejectHybrid.status, 400);
+  assert.equal(rejectVirtual.status, 400);
+  assert.equal(crossVenueCreate.status, 403);
+
+  // Create valid event under Org B's authorised venue
+  const orgBEventRes = await api('/events', {
+    method: 'POST',
+    token: orgBToken,
+    body: {
+      title: 'Mumbai Isolated Jazz Night',
+      description: 'Strictly scoped to BKC Live Arts & Culture',
+      category: 'Music & Culture',
+      mode: 'in-person',
+      status: 'published',
+      startDate: new Date(Date.now() + 96 * 3600_000).toISOString(),
+      endDate: new Date(Date.now() + 100 * 3600_000).toISOString(),
+      venue: { name: 'Jio World Garden, BKC', city: 'Mumbai' },
+      ticketTiers: [{ name: 'General', price: 1500, capacity: 50 }],
+      promoCodes: [{ code: 'ORGB20', discountType: 'percentage', discountValue: 20, maxUses: 10, active: true }]
+    }
+  });
+  assert.equal(orgBEventRes.status, 201);
+  const orgBEventId = orgBEventRes.data.event._id;
+
+  // Book an attendee ticket on Org B's event so we can verify QR check-in isolation
+  const orgBBook = await api('/tickets/book', {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: { eventId: orgBEventId, tierId: orgBEventRes.data.event.ticketTiers[0]._id, quantity: 1 }
+  });
+  assert.equal(orgBBook.status, 201);
+  const orgBTicketCode = orgBBook.data.ticket.ticketCode;
+
+  // 2. Meridian Live India (Org A) MUST only see its own events, never Org B's workspace
+  const orgAEvs = await api('/events?organizer=me&status=all', { token: orgAuth.accessToken });
+  assert.equal(orgAEvs.status, 200);
+  assert.ok(!(orgAEvs.data.events || []).some((e) => String(e._id) === String(orgBEventId)));
+
+  const queryOtherOrg = await api(`/events?organizer=${orgBDoc._id}&status=all`, { token: orgAuth.accessToken });
+  assert.equal(queryOtherOrg.status, 403);
+
+  // 3. Org A is blocked (403) from Org B coupons, bulk passes, QR verification, check-in, attendees & analytics
+  const [listCoupons, addCoupon, bulkCross, qrVerifyCross, qrCheckinCross, attendeesCross, analyticsCross] = await Promise.all([
+    api(`/events/${orgBEventId}/promos`, { token: orgAuth.accessToken }),
+    api(`/events/${orgBEventId}/promos`, {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { code: 'HIJACK50', discountType: 'percentage', discountValue: 50 }
+    }),
+    api('/tickets/bulk-book', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { organizerId: orgBDoc.organizerId, eventId: orgBEventId, quantity: 5 }
+    }),
+    api('/tickets/verify-qr', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { codeOrPayload: orgBTicketCode, eventId: orgBEventId }
+    }),
+    api('/tickets/check-in', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { codeOrPayload: orgBTicketCode, eventId: orgBEventId }
+    }),
+    api(`/tickets/event/${orgBEventId}/attendees`, { token: orgAuth.accessToken }),
+    api(`/events/analytics/summary?eventId=${orgBEventId}`, { token: orgAuth.accessToken })
+  ]);
+
+  assert.equal(listCoupons.status, 403);
+  assert.equal(addCoupon.status, 403);
+  assert.equal(bulkCross.status, 403);
+  assert.equal(qrVerifyCross.status, 403);
+  assert.equal(qrCheckinCross.status, 403);
+  assert.equal(attendeesCross.status, 403);
+  assert.equal(analyticsCross.status, 403);
+
+  // Even if Org A selects its OWN event and scans Org B's QR ticket, backend rejects 403 without leaking Org B event details
+  const orgAMyEventId = (orgAEvs.data.events || [])[0]?._id;
+  const qrCrossScanUnderOwnEvent = await api('/tickets/verify-qr', {
+    method: 'POST',
+    token: orgAuth.accessToken,
+    body: { codeOrPayload: orgBTicketCode, eventId: orgAMyEventId }
+  });
+  assert.equal(qrCrossScanUnderOwnEvent.status, 403);
+
+  // Org B can verify its own QR ticket on its own event
+  const qrOwnOk = await api('/tickets/verify-qr', {
+    method: 'POST',
+    token: orgBToken,
+    body: { codeOrPayload: orgBTicketCode, eventId: orgBEventId }
+  });
+  assert.equal(qrOwnOk.status, 200);
+  assert.equal(qrOwnOk.data.valid, true);
+
+  // 4. Org A is strictly blocked (403) from Org B's staff roster, staff activity & vendor RFP/task scoping
+  const [rosterCross, activityCross, vendorTasksCross, vendorRfpsCross, createRfpCross, createVendorTaskCross] = await Promise.all([
+    api(`/staff/roster?eventId=${orgBEventId}`, { token: orgAuth.accessToken }),
+    api(`/staff/activity?eventId=${orgBEventId}`, { token: orgAuth.accessToken }),
+    api(`/vendors/tasks?eventId=${orgBEventId}`, { token: orgAuth.accessToken }),
+    api(`/vendors/rfps?eventId=${orgBEventId}`, { token: orgAuth.accessToken }),
+    api('/vendors/rfps', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { eventId: orgBEventId, deliverableTitle: 'Unauthorized RFP', budgetEstimate: 50000 }
+    }),
+    api('/vendors/tasks', {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { eventId: orgBEventId, deliverableTitle: 'Unauthorized Work Order', contractType: 'service_payout' }
+    })
+  ]);
+  assert.equal(rosterCross.status, 403);
+  assert.equal(activityCross.status, 403);
+  assert.equal(vendorTasksCross.status, 403);
+  assert.equal(vendorRfpsCross.status, 403);
+  assert.equal(createRfpCross.status, 403);
+  assert.equal(createVendorTaskCross.status, 403);
+
+  // 5. Custom categories work seamlessly end-to-end (create + public filter)
+  const customCatEvent = await api('/events', {
+    method: 'POST',
+    token: orgBToken,
+    body: {
+      title: 'Mumbai OceanTech Showcase',
+      description: 'Custom category end-to-end test',
+      category: 'OceanTech & Sustainability',
+      mode: 'in-person',
+      status: 'published',
+      startDate: new Date(Date.now() + 120 * 3600_000).toISOString(),
+      endDate: new Date(Date.now() + 126 * 3600_000).toISOString(),
+      venue: { name: 'Jio World Garden, BKC', city: 'Mumbai' },
+      ticketTiers: [{ name: 'Delegate Pass', price: 1200, capacity: 40 }]
+    }
+  });
+  assert.equal(customCatEvent.status, 201);
+  assert.equal(customCatEvent.data.event.category, 'OceanTech & Sustainability');
+
+  const customCatList = await api('/events?category=OceanTech+%26+Sustainability');
+  assert.equal(customCatList.status, 200);
+  assert.ok((customCatList.data.events || []).some((e) => e.title === 'Mumbai OceanTech Showcase'));
+
+  // 6. Contact Us & Super Admin <-> Organiser Complaint Resolver (with strict org-to-org thread isolation)
+  const contactRes = await api('/auth/contact', {
+    method: 'POST',
+    body: {
+      name: 'Ramesh Verma',
+      email: 'ramesh@example.in',
+      topic: 'Ticket Booking & Refunds',
+      reference: orgBTicketCode,
+      message: 'Gate scanner delayed at BKC entrance for 5 minutes.'
+    }
+  });
+  assert.equal(contactRes.status, 201);
+
+  const adminInqList = await api('/admin/inquiries', { token: adminAuth.accessToken });
+  assert.equal(adminInqList.status, 200);
+  const createdInq = (adminInqList.data.inquiries || []).find(
+    (q) => q.referenceId === contactRes.data.referenceId
+  );
+  assert.ok(createdInq, 'Contact inquiry must appear in Super Admin dashboard');
+
+  const routeToOrgB = await api(`/admin/inquiries/${createdInq._id}`, {
+    method: 'PATCH',
+    token: adminAuth.accessToken,
+    body: { relatedOrganizerId: String(orgBDoc._id), status: 'in_progress' }
+  });
+  assert.equal(routeToOrgB.status, 200);
+
+  // Org A cannot read or reply on Org B's assigned complaint thread (403)
+  const [orgAList, orgAReplyBlocked, orgBReplyOk, adminResolveOk] = await Promise.all([
+    api('/inquiries/organizer/my', { token: orgAuth.accessToken }),
+    api(`/inquiries/${createdInq._id}/messages`, {
+      method: 'POST',
+      token: orgAuth.accessToken,
+      body: { text: 'Trying to access Org B complaint' }
+    }),
+    api(`/inquiries/${createdInq._id}/messages`, {
+      method: 'POST',
+      token: orgBToken,
+      body: { text: 'Added extra handheld gate scanner and apologized to attendee.' }
+    }),
+    api(`/admin/inquiries/${createdInq._id}`, {
+      method: 'PATCH',
+      token: adminAuth.accessToken,
+      body: { status: 'resolved', adminNote: 'Resolved with BKC Live Arts gate crew.' }
+    })
+  ]);
+  assert.equal(orgAList.status, 200);
+  assert.ok(!(orgAList.data.inquiries || []).some((q) => String(q._id) === String(createdInq._id)));
+  assert.equal(orgAReplyBlocked.status, 403);
+  assert.equal(orgBReplyOk.status, 201);
+  assert.equal(adminResolveOk.status, 200);
+  assert.equal(adminResolveOk.data.inquiry.status, 'resolved');
 });

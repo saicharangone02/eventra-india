@@ -58,16 +58,20 @@ const paymentSchema = new mongoose.Schema(
     currency: { type: String, default: 'INR' },
     paymentMethod: {
       type: String,
-      enum: ['razorpay', 'card', 'upi', 'cash_counter', 'imps', 'neft', 'rtgs', 'netbanking', 'wallet', 'corporate'],
+      enum: ['razorpay', 'card', 'upi', 'cash', 'cash_counter', 'imps', 'neft', 'rtgs', 'netbanking', 'wallet', 'corporate'],
       default: 'razorpay'
     },
+    staffMember: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
+    cashCollected: { type: Boolean, default: false },
+    cashCollectedAt: { type: Date },
+    cashConfirmedBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
     cardBrand: { type: String, default: 'UPI' },
     cardLast4: { type: String, default: '0000' },
     payerName: { type: String, default: '' },
     payerEmail: { type: String, default: '' },
     paymentStatus: {
       type: String,
-      enum: ['succeeded', 'pending', 'refunded', 'failed'],
+      enum: ['succeeded', 'paid', 'pending', 'refunded', 'failed'],
       default: 'pending',
       index: true
     },

@@ -67,3 +67,26 @@ export function ensureMinLengthPassword(value, ApiErrorClass, minLen = 6) {
     );
   }
 }
+
+/**
+ * Stores plain OTP in DB for local/non-production environments and SHA-256 hash in production.
+ */
+export function encodeOtpForStorage(otp, nodeEnv = process.env.NODE_ENV) {
+  const clean = String(otp || '').trim();
+  if (!clean) return '';
+  if (nodeEnv === 'production') {
+    return crypto.createHash('sha256').update(clean).digest('hex');
+  }
+  return clean;
+}
+
+export function verifyOtpAgainstStored(candidateOtp, storedValue, nodeEnv = process.env.NODE_ENV) {
+  const clean = String(candidateOtp || '').trim();
+  const stored = String(storedValue || '').trim();
+  if (!clean || !stored) return false;
+  if (nodeEnv === 'production') {
+    const candidateHash = crypto.createHash('sha256').update(clean).digest('hex');
+    return safeEqualStrings(candidateHash, stored);
+  }
+  return safeEqualStrings(clean, stored);
+}

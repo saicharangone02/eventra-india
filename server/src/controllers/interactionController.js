@@ -131,7 +131,7 @@ export async function sweepExpiredEventPolls(io) {
     $or: [
       { endDate: { $lte: now } },
       { startDate: { $gt: now } },
-      { status: { $in: ['draft', 'completed', 'cancelled'] } }
+      { status: { $in: ['draft', 'scheduled', 'completed', 'cancelled'] } }
     ]
   }).select('_id');
   if (!nonLiveEvents.length) return;

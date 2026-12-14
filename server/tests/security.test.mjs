@@ -8,20 +8,29 @@ import {
   createSafeSearchRegex,
   resolveSafeStoragePath,
   isValidMinPassword,
-  ensureMinLengthPassword
+  ensureMinLengthPassword,
+  encodeOtpForStorage,
+  verifyOtpAgainstStored
 } from '../src/utils/security.js';
 import { ApiError } from '../src/middleware/errorHandler.js';
 import { signQrPayload, verifyQrPayload } from '../src/services/qrService.js';
 import { validateAndDecodeUpload } from '../src/services/documentStorageService.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { sendGroundStaffWelcomeEmail, buildGroundStaffWelcomeEmail } from '../src/services/emailService.js';
+import { copilotChat } from '../src/services/aiService.js';
+import {
+  getProposalWindowState,
+  assertProposalWindowOpen,
+  validateAndResolveProposalWindow
+} from '../src/utils/proposalWindow.js';
 import {
   buildPartnerPlanSubdoc,
   calculatePlanUpgradeQuote,
   getEffectivePartnerPrivileges
 } from '../src/utils/partnerPlans.js';
 import {
-  mergeAttractiveStarterPromos,
+  normalizeEventPromos,
+  computePromoDiscount,
   findAndValidatePromoRule,
   hasUserRedeemedPromo,
   serializeEventPromosForClient
@@ -34,6 +43,8 @@ import {
 import { generateOrganizerId } from '../src/models/User.js';
 import {
   getEventLifecycle,
+  hasEventBeenPublished,
+  getPublishStatus,
   isEventLiveNow,
   hasEventEnded,
   assertEventOpenForRegistration
@@ -42,6 +53,11 @@ import {
   generateEmailVerificationToken,
   verifyEmailVerificationToken
 } from '../src/services/tokenService.js';
+import {
+  assertOrganizerOwnsEvent,
+  enforceOrganizerAssignedVenue
+} from '../src/utils/organizerIsolation.js';
+import { Event } from '../src/models/Event.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,7 +156,7 @@ test('errorHandler masks internal 500 error details when NODE_ENV=production', (
   }
 });
 
-test('sendGroundStaffWelcomeEmail renders clean template safely escaping HTML inputs', async () => {
+test('sendGroundStaffWelcomeEmail renders clean template safely escaping HTML inputs without plaintext passwords', async () => {
   const prevEnv = process.env.NODE_ENV;
   const prevLogs = console.log;
   process.env.NODE_ENV = 'test';
@@ -149,23 +165,27 @@ test('sendGroundStaffWelcomeEmail renders clean template safely escaping HTML in
     const params = {
       to: 'crew@eventra.in',
       name: '<script>alert(1)</script>Crew',
-      password: 'EVT-TEST1234',
       employerName: 'Meridian Live',
       employeeCode: 'EMP-9001',
       eventTitle: 'Mumbai Design Gala',
+      eventVenue: 'Jio World Convention Centre, Mumbai',
       staffRole: 'Box Office / Manual Counter',
       assignedGate: 'Counter 2',
       shiftStart: '09:00',
       shiftEnd: '18:00',
+      permissions: ['on_location_booking', 'cash_collection', 'qr_verification'],
       counterNotes: 'Verify photo ID <b>strictly</b>',
-      customMessage: 'Welcome onboard'
+      customMessage: 'Welcome onboard',
+      inviteToken: 'secure_invite_token_xyz_123456',
+      isNewAccount: true
     };
     const built = buildGroundStaffWelcomeEmail(params);
     assert.ok(built.html.includes('&lt;script&gt;alert(1)&lt;/script&gt;Crew'));
     assert.ok(!built.html.includes('<script>alert(1)</script>'));
-    assert.ok(built.html.includes('/auth'));
-    assert.ok(built.html.includes('EVT-TEST1234'));
+    assert.ok(built.html.includes('/staff-portal/login'));
+    assert.ok(built.html.includes('/staff-portal/activate?token=secure_invite_token_xyz_123456'));
     assert.ok(built.html.includes('EMP-9001'));
+    assert.ok(!built.html.toLowerCase().includes('temporary password'));
 
     const res = await sendGroundStaffWelcomeEmail(params);
     assert.equal(res.sent, true);
@@ -230,6 +250,17 @@ test('partnerPlans enforces privileges and charges only remaining differential a
     () => calculatePlanUpgradeQuote({ user: orgUser, targetPlan: mockConfig.organizerPlans[0], config: mockConfig }),
     /already active/
   );
+
+  // Vendors have zero subscription fees and commission is controlled exclusively by Super Admin config
+  const vendorPrivs = getEffectivePartnerPrivileges({ role: 'vendor' }, { ...mockConfig, vendorFacilitationFeePercent: 6.5 });
+  assert.equal(vendorPrivs.basePrice, 0);
+  assert.equal(vendorPrivs.pricePaid, 0);
+  assert.equal(vendorPrivs.commissionPercent, 6.5);
+  assert.equal(vendorPrivs.maxEvents, 9999);
+  assert.throws(
+    () => calculatePlanUpgradeQuote({ user: { role: 'vendor' }, targetPlan: mockConfig.organizerPlans[0], config: mockConfig }),
+    /₹0 subscription fees/
+  );
 });
 
 test('minimum 6-character password validator allows letters, numbers, and special characters', () => {
@@ -242,27 +273,35 @@ test('minimum 6-character password validator allows letters, numbers, and specia
   }
 });
 
-test('promoHelper validates coupon rules, enforces single-use per user, and sanitizes attractive offers', () => {
-  const promos = mergeAttractiveStarterPromos([{ code: 'CUSTOM25', discountPercent: 25 }]);
-  assert.equal(promos.length, 3);
+test('promoHelper isolates event-specific coupons, validates percentage/fixed rules, and enforces per-user limits', () => {
+  const promos = normalizeEventPromos([{ code: 'CUSTOM25', discountPercent: 25 }]);
+  assert.equal(promos.length, 1);
   assert.equal(promos[0].code, 'CUSTOM25');
-  assert.ok(promos.some((p) => p.code === 'INDIA20'));
+  assert.equal(promos[0].discountType, 'percentage');
+  assert.equal(promos[0].discountValue, 25);
 
   const mockEvent = {
     promoCodes: [
-      { code: 'INDIA20', discountPercent: 20, maxUses: 10, usedCount: 2, usedBy: ['user_1'], active: true },
+      { code: 'INDIA20', discountType: 'percentage', discountValue: 20, discountPercent: 20, maxDiscountAmount: 300, minBookingAmount: 500, maxUses: 10, usedCount: 2, usedBy: ['user_1'], perUserLimit: 1, active: true },
+      { code: 'FLAT250', discountType: 'fixed', discountValue: 250, discountPercent: 0, maxUses: 10, usedCount: 0, active: true },
       { code: 'PAUSED10', discountPercent: 10, maxUses: 10, usedCount: 0, active: false },
       { code: 'FULL5', discountPercent: 5, maxUses: 1, usedCount: 1, active: true },
       { code: 'OLD5', discountPercent: 5, maxUses: 10, usedCount: 0, expiresAt: new Date(Date.now() - 60000), active: true }
     ]
   };
 
-  const valid = findAndValidatePromoRule(mockEvent, ' india20 ');
+  const valid = findAndValidatePromoRule(mockEvent, ' india20 ', { subtotal: 2000 });
   assert.equal(valid.cleanCode, 'INDIA20');
   assert.equal(valid.discountPercent, 20);
   assert.equal(valid.remainingUses, 8);
+  assert.equal(valid.calculatedDiscount, 300);
 
-  assert.throws(() => findAndValidatePromoRule(mockEvent, 'NOPE'), /not valid/);
+  const flatValid = findAndValidatePromoRule(mockEvent, 'flat250', { subtotal: 1000 });
+  assert.equal(flatValid.calculatedDiscount, 250);
+  assert.equal(computePromoDiscount({ discountType: 'fixed', discountValue: 250 }, 150), 150);
+
+  assert.throws(() => findAndValidatePromoRule(mockEvent, 'india20', { subtotal: 300 }), /minimum booking amount/i);
+  assert.throws(() => findAndValidatePromoRule(mockEvent, 'NOPE'), /not valid for this event/);
   assert.throws(() => findAndValidatePromoRule(mockEvent, 'PAUSED10'), /no longer active/);
   assert.throws(() => findAndValidatePromoRule(mockEvent, 'FULL5'), /redemption cap/);
   assert.throws(() => findAndValidatePromoRule(mockEvent, 'OLD5'), /expired/);
@@ -303,6 +342,7 @@ test('promoHelper validates coupon rules, enforces single-use per user, and sani
   const clientList = serializeEventPromosForClient(mockEvent.promoCodes, new Set(['INDIA20']));
   assert.equal(clientList[0].alreadyUsed, true);
   assert.equal('usedBy' in clientList[0], false);
+  assert.equal('redemptions' in clientList[0], false);
   assert.equal(clientList[1].alreadyUsed, false);
 });
 
@@ -375,8 +415,13 @@ test('eventLifecycle strictly separates upcoming registration, live-only polls, 
   const now = Date.now();
   const upcoming = {
     status: 'published',
-    startDate: new Date(now + 3600_000),
-    endDate: new Date(now + 7200_000)
+    startDate: new Date(now + 8 * 3600_000),
+    endDate: new Date(now + 12 * 3600_000)
+  };
+  const withinCutoff = {
+    status: 'published',
+    startDate: new Date(now + 3 * 3600_000),
+    endDate: new Date(now + 7 * 3600_000)
   };
   const live = {
     status: 'published',
@@ -404,6 +449,11 @@ test('eventLifecycle strictly separates upcoming registration, live-only polls, 
   assert.equal(hasEventEnded(upcoming, now), false);
   assert.doesNotThrow(() => assertEventOpenForRegistration(upcoming, ApiError, now));
 
+  // Bookings MUST close strictly 6 hours before scheduled event start
+  assert.equal(getEventLifecycle(withinCutoff, now).phase, 'cutoff');
+  assert.equal(getEventLifecycle(withinCutoff, now).canRegister, false);
+  assert.throws(() => assertEventOpenForRegistration(withinCutoff, ApiError, now), /6 hours/);
+
   assert.equal(getEventLifecycle(live, now).phase, 'live');
   assert.equal(getEventLifecycle(live, now).canRegister, false);
   assert.equal(isEventLiveNow(live, now), true);
@@ -429,4 +479,216 @@ test('registration email verification token enforces exact email and rejects wro
 
   assert.throws(() => verifyEmailVerificationToken(tok, 'attacker@eventra.in'));
   assert.throws(() => verifyEmailVerificationToken(`${tok}tamper`, 'riya@eventra.in'));
+});
+
+test('event publish lifecycle distinguishes draft, future scheduled, and reached scheduled/published states', () => {
+  const now = Date.now();
+  const draft = { status: 'draft', startDate: new Date(now + 86_400_000), endDate: new Date(now + 172_800_000) };
+  const futureScheduled = {
+    status: 'scheduled',
+    publishedAt: new Date(now + 3_600_000),
+    startDate: new Date(now + 86_400_000),
+    endDate: new Date(now + 172_800_000)
+  };
+  const dueScheduled = {
+    status: 'scheduled',
+    publishedAt: new Date(now - 5_000),
+    startDate: new Date(now + 86_400_000),
+    endDate: new Date(now + 172_800_000)
+  };
+  const published = {
+    status: 'published',
+    publishedAt: new Date(now - 60_000),
+    startDate: new Date(now + 86_400_000),
+    endDate: new Date(now + 172_800_000)
+  };
+
+  assert.equal(getPublishStatus(draft, now), 'draft');
+  assert.equal(hasEventBeenPublished(draft, now), false);
+  assert.equal(getEventLifecycle(draft, now).canEdit, true);
+  assert.equal(getEventLifecycle(draft, now).canRegister, false);
+
+  assert.equal(getPublishStatus(futureScheduled, now), 'scheduled');
+  assert.equal(hasEventBeenPublished(futureScheduled, now), false);
+  assert.equal(getEventLifecycle(futureScheduled, now).canEdit, true);
+  assert.equal(getEventLifecycle(futureScheduled, now).canRegister, false);
+
+  assert.equal(getPublishStatus(dueScheduled, now), 'published');
+  assert.equal(hasEventBeenPublished(dueScheduled, now), true);
+  assert.equal(getEventLifecycle(dueScheduled, now).canEdit, false);
+  assert.equal(getEventLifecycle(dueScheduled, now).canRegister, true);
+
+  assert.equal(getPublishStatus(published, now), 'published');
+  assert.equal(hasEventBeenPublished(published, now), true);
+  assert.equal(getEventLifecycle(published, now).canEdit, false);
+});
+
+test('organizerIsolation strictly isolates events, organisations, and locked venues', () => {
+  const orgA = {
+    _id: 'org_a_id',
+    role: 'organizer',
+    name: 'Rohan Kulkarni',
+    organization: 'Meridian Live India',
+    assignedVenue: {
+      name: 'Bengaluru International Exhibition Centre (BIEC)',
+      city: 'Bengaluru',
+      address: '10th Mile, Tumkur Road, Bengaluru'
+    }
+  };
+  const orgB = {
+    _id: 'org_b_id',
+    role: 'organizer',
+    name: 'Nikhil Deshpande',
+    organization: 'BKC Live Arts & Culture'
+  };
+
+  const eventOwnedByA = {
+    _id: 'ev_1',
+    organizer: { _id: 'org_a_id', organization: 'Meridian Live India' }
+  };
+  const eventOwnedByB = {
+    _id: 'ev_2',
+    organizer: { _id: 'org_b_id', organization: 'BKC Live Arts & Culture' }
+  };
+
+  assert.doesNotThrow(() => assertOrganizerOwnsEvent(orgA, eventOwnedByA, 'manage coupons'));
+  assert.throws(() => assertOrganizerOwnsEvent(orgA, eventOwnedByB, 'manage coupons'), /Organisation isolation enforced/);
+  assert.throws(() => assertOrganizerOwnsEvent(orgB, eventOwnedByA, 'verify passes'), /Organisation isolation enforced/);
+  assert.doesNotThrow(() => assertOrganizerOwnsEvent({ _id: 'adm_1', role: 'super_admin' }, eventOwnedByB, 'audit'));
+
+  // Locked venue accepts matching venue (or auto-fills omitted venue) and blocks different venues
+  const autoFilled = enforceOrganizerAssignedVenue(orgA, 'in-person', {});
+  assert.equal(autoFilled.name, 'Bengaluru International Exhibition Centre (BIEC)');
+  assert.equal(autoFilled.city, 'Bengaluru');
+
+  assert.throws(
+    () => enforceOrganizerAssignedVenue(orgA, 'in-person', { name: 'Jio World Garden, BKC', city: 'Mumbai' }),
+    /Organisation venue isolation enforced/
+  );
+  assert.throws(
+    () => enforceOrganizerAssignedVenue(orgA, 'in-person', { name: 'Bengaluru International Exhibition Centre (BIEC)', city: 'Pune' }),
+    /Organisation venue isolation enforced/
+  );
+  assert.deepEqual(Event.schema.path('mode').enumValues, ['in-person']);
+  assert.deepEqual(Event.schema.path('category').enumValues, []);
+});
+
+test('AI problem-solving engine returns real context events, vendor payout direction, and refund troubleshooting', async () => {
+  const realEvents = [
+    {
+      title: 'Kochi Robotics & Drone Expo',
+      category: 'Robotics & Hardware',
+      city: 'Kochi',
+      startDate: new Date(Date.now() + 5 * 86400_000).toISOString(),
+      activePromoCodes: ['ROBO15'],
+      tiers: [{ name: 'Delegate', priceINR: 1499, remaining: 42 }]
+    }
+  ];
+
+  const eventRes = await copilotChat({
+    message: 'Show robotics events in Kochi',
+    user: { role: 'attendee', name: 'Asha' },
+    contextSummary: { totalEvents: 1, activeEvents: realEvents }
+  });
+  assert.match(eventRes.reply, /Kochi Robotics & Drone Expo/);
+  assert.doesNotMatch(eventRes.reply, /Mumbai Philharmonic Live in Concert/);
+
+  const vendorRes = await copilotChat({
+    message: 'Who pays whom in vendor contracts?',
+    user: { role: 'vendor', name: 'Meera' },
+    contextSummary: {
+      totalEvents: 1,
+      activeEvents: realEvents,
+      myContractsSummary: { openMarketRfps: 2, assignedPendingAcceptance: 1, clearedPayoutTotalINR: 71280 }
+    }
+  });
+  assert.match(vendorRes.reply, /Organisers? pays? you/i);
+  assert.match(vendorRes.reply, /71,280/);
+});
+
+test('proposalWindow enforces organiser-configured dedicated start and closing time for both vendor bids and organiser acceptance', () => {
+  const now = Date.now();
+  const futureEvent = { status: 'published', endDate: new Date(now + 10 * 86400_000) };
+
+  const validWin = validateAndResolveProposalWindow(
+    {
+      proposalOpensAt: new Date(now - 3600_000).toISOString(),
+      proposalDeadline: new Date(now + 3 * 86400_000).toISOString(),
+      event: futureEvent,
+      nowMs: now
+    },
+    ApiError
+  );
+  assert.ok(validWin.proposalOpensAt instanceof Date);
+  assert.ok(validWin.proposalDeadline instanceof Date);
+
+  assert.throws(
+    () =>
+      validateAndResolveProposalWindow(
+        {
+          proposalOpensAt: new Date(now + 5 * 86400_000).toISOString(),
+          proposalDeadline: new Date(now + 2 * 86400_000).toISOString(),
+          event: futureEvent,
+          nowMs: now
+        },
+        ApiError
+      ),
+    /strictly after the opening time/
+  );
+
+  assert.throws(
+    () =>
+      validateAndResolveProposalWindow(
+        {
+          proposalOpensAt: new Date(now).toISOString(),
+          proposalDeadline: new Date(now + 15 * 86400_000).toISOString(),
+          event: futureEvent,
+          nowMs: now
+        },
+        ApiError
+      ),
+    /beyond the event closing/
+  );
+
+  const upcomingRfp = {
+    proposalOpensAt: new Date(now + 3600_000),
+    proposalDeadline: new Date(now + 2 * 86400_000),
+    event: futureEvent
+  };
+  assert.equal(getProposalWindowState(upcomingRfp, now).state, 'upcoming');
+  assert.throws(() => assertProposalWindowOpen(upcomingRfp, 'submit proposals', ApiError, now), /not open yet/);
+
+  const closedRfp = {
+    proposalOpensAt: new Date(now - 2 * 86400_000),
+    proposalDeadline: new Date(now - 3600_000),
+    event: futureEvent
+  };
+  assert.equal(getProposalWindowState(closedRfp, now).state, 'closed');
+  assert.throws(() => assertProposalWindowOpen(closedRfp, 'accept or award proposals', ApiError, now), /closed on/i);
+
+  const openRfp = {
+    proposalOpensAt: new Date(now - 3600_000),
+    proposalDeadline: new Date(now + 3600_000),
+    event: futureEvent
+  };
+  assert.equal(getProposalWindowState(openRfp, now).state, 'open');
+  assert.doesNotThrow(() => assertProposalWindowOpen(openRfp, 'accept or award proposals', ApiError, now));
+});
+
+test('OTP storage stores plain OTP in local/dev environments and SHA-256 hash in production', () => {
+  const otp = '482910';
+
+  const localStored = encodeOtpForStorage(otp, 'development');
+  assert.equal(localStored, '482910', 'Local/dev OTP must be stored unhashed in DB');
+  assert.equal(verifyOtpAgainstStored(otp, localStored, 'development'), true);
+  assert.equal(verifyOtpAgainstStored('999999', localStored, 'development'), false);
+
+  const testStored = encodeOtpForStorage(otp, 'test');
+  assert.equal(testStored, '482910', 'Test env OTP must be stored unhashed in DB');
+
+  const prodStored = encodeOtpForStorage(otp, 'production');
+  assert.notEqual(prodStored, otp, 'Production OTP must never be stored in plain text');
+  assert.equal(prodStored.length, 64, 'Production OTP must be SHA-256 hex digest');
+  assert.equal(verifyOtpAgainstStored(otp, prodStored, 'production'), true);
+  assert.equal(verifyOtpAgainstStored('999999', prodStored, 'production'), false);
 });

@@ -66,28 +66,7 @@ const platformConfigSchema = new mongoose.Schema(
     },
     vendorPlans: {
       type: [planSchema],
-      default: [
-        {
-          key: 'verified_listing',
-          name: 'Verified Partner',
-          price: 2999,
-          billingCycle: 'quarterly',
-          commissionPercent: 4,
-          maxEvents: 10,
-          maxStaffPerEvent: 2,
-          features: ['Verified KYC vendor badge', 'Direct sponsorship & AV RFQ access', 'GST invoice automation']
-        },
-        {
-          key: 'featured_partner',
-          name: 'Featured National Partner',
-          price: 9999,
-          billingCycle: 'quarterly',
-          commissionPercent: 2,
-          maxEvents: 100,
-          maxStaffPerEvent: 10,
-          features: ['Priority organizer matchmaking', 'Reduced 2% facilitation cut', 'Multi-event booth & lead analytics']
-        }
-      ]
+      default: []
     }
   },
   { timestamps: true }

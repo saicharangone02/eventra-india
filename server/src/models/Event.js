@@ -7,7 +7,7 @@ const seatSectionSchema = new mongoose.Schema(
     color: { type: String, default: 'cyan' },
     price: { type: Number, required: true, min: 0 },
     rowLabels: [{ type: String }],
-    seatsPerRow: { type: Number, default: 10, min: 2, max: 20 }
+    seatsPerRow: { type: Number, default: 10, min: 1, max: 40 }
   },
   { _id: true }
 );
@@ -59,15 +59,18 @@ const eventSchema = new mongoose.Schema(
     description: { type: String, required: true },
     category: {
       type: String,
-      enum: ['AI & Tech', 'Business & Leadership', 'Design & Creative', 'Music & Culture', 'Health & Science', 'Startup & VC'],
+      trim: true,
+      maxlength: 80,
       default: 'AI & Tech'
     },
-    mode: { type: String, enum: ['in-person', 'virtual', 'hybrid'], default: 'hybrid' },
+    mode: { type: String, enum: ['in-person'], default: 'in-person' },
     status: {
       type: String,
-      enum: ['draft', 'published', 'live', 'completed', 'cancelled'],
-      default: 'published'
+      enum: ['draft', 'scheduled', 'published', 'cutoff', 'live', 'completed', 'settled', 'cancelled'],
+      default: 'published',
+      index: true
     },
+    publishedAt: { type: Date, default: null },
     moderationStatus: {
       type: String,
       enum: ['approved', 'pending_review', 'flagged'],
@@ -83,11 +86,11 @@ const eventSchema = new mongoose.Schema(
     startDate: { type: Date, required: true },
     endDate: { type: Date, required: true },
     venue: {
-      name: { type: String, default: 'Bengaluru International Exhibition Centre' },
-      city: { type: String, default: 'Bengaluru' },
-      country: { type: String, default: 'India' },
-      address: { type: String, default: 'Tumkur Road, Madavara, Bengaluru' },
-      streamUrl: { type: String, default: '' }
+      name: { type: String, trim: true, default: '' },
+      city: { type: String, trim: true, default: '' },
+      country: { type: String, trim: true, default: 'India' },
+      address: { type: String, trim: true, default: '' },
+      streamUrl: { type: String, trim: true, default: '' }
     },
     tags: [{ type: String, trim: true }],
     promoCodes: [
@@ -95,10 +98,25 @@ const eventSchema = new mongoose.Schema(
         code: { type: String, uppercase: true, trim: true },
         title: { type: String, trim: true, default: '' },
         description: { type: String, trim: true, default: '' },
-        discountPercent: { type: Number, min: 1, max: 100 },
+        discountType: { type: String, enum: ['percentage', 'fixed'], default: 'percentage' },
+        discountValue: { type: Number, min: 0 },
+        discountPercent: { type: Number, min: 0, max: 100 },
+        minBookingAmount: { type: Number, default: 0, min: 0 },
+        maxDiscountAmount: { type: Number, default: 0, min: 0 },
         maxUses: { type: Number, default: 100, min: 1 },
+        perUserLimit: { type: Number, default: 1, min: 1 },
         usedCount: { type: Number, default: 0, min: 0 },
+        totalDiscountGranted: { type: Number, default: 0, min: 0 },
         usedBy: [{ type: mongoose.Schema.Types.ObjectId, ref: 'User' }],
+        redemptions: [
+          {
+            user: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
+            payment: { type: mongoose.Schema.Types.ObjectId, ref: 'Payment' },
+            discountAmount: { type: Number, default: 0 },
+            redeemedAt: { type: Date, default: Date.now }
+          }
+        ],
+        startsAt: { type: Date },
         expiresAt: { type: Date },
         active: { type: Boolean, default: true }
       }
@@ -118,8 +136,8 @@ const eventSchema = new mongoose.Schema(
     ticketTiers: [ticketTierSchema],
     seatMap: {
       enabled: { type: Boolean, default: false },
-      stageLabel: { type: String, default: 'MAIN STAGE • PROSCENIUM' },
-      layoutType: { type: String, enum: ['theater', 'arena', 'conference'], default: 'theater' },
+      stageLabel: { type: String, default: '' },
+      layoutType: { type: String, trim: true, default: 'custom' },
       sections: [seatSectionSchema],
       bookedSeats: [{ type: String }]
     },
@@ -155,5 +173,6 @@ eventSchema.set('toObject', { virtuals: true });
 
 eventSchema.index({ moderationStatus: 1, status: 1, endDate: 1, featured: -1, startDate: 1 });
 eventSchema.index({ organizer: 1, status: 1, createdAt: -1 });
+eventSchema.index({ status: 1, publishedAt: 1 });
 
 export const Event = mongoose.model('Event', eventSchema);

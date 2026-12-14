@@ -89,7 +89,12 @@ async function seed() {
       partnerPlan: { planKey: 'pro', planName: 'Pro Operations', status: 'active', billingCycle: 'monthly', pricePaid: 14999, validUntil: daysFromNow(25) },
       title: 'Director of Live Experiences',
       organization: 'Meridian Live India',
-      bio: 'Producing flagship technology conferences, symphonic concerts, and design exhibitions across Bengaluru and Mumbai.',
+      assignedVenue: {
+        name: 'Bengaluru International Exhibition Centre (BIEC)',
+        city: 'Bengaluru',
+        address: '10th Mile, Tumkur Road, Madavara, Bengaluru 562123'
+      },
+      bio: 'Producing flagship technology conferences at Bengaluru International Exhibition Centre (BIEC).',
       interests: ['AI & Tech', 'Live Production', 'Venue Management', 'Dynamic Pricing'],
       skills: ['Event Production', 'Sponsorship Strategy', 'Keynote Curation', 'Operations']
     },
@@ -112,7 +117,6 @@ async function seed() {
         accountNumberMasked: 'XXXXXX7310',
         ifscCode: 'ICIC0000047'
       },
-      partnerPlan: { planKey: 'featured_partner', planName: 'Featured National Partner', status: 'active', billingCycle: 'quarterly', pricePaid: 9999, validUntil: daysFromNow(60) },
       title: 'Head of Enterprise Partnerships',
       organization: 'RazorCloud India',
       bio: 'Managing brand pavilions, developer showcases, and sponsorship deliverables across major Indian summits.',
@@ -203,6 +207,67 @@ async function seed() {
       skills: ['Live Events']
     },
     {
+      name: 'Nikhil Deshpande',
+      email: 'bkc.organizer@eventra.in',
+      password: creds.organizerPassword || fallbackPass,
+      role: ROLES.ORGANIZER,
+      organizerId: 'ORG-BKC202',
+      verificationStatus: 'approved',
+      kycSubmittedAt: daysFromNow(-16),
+      kycReviewedAt: daysFromNow(-15),
+      phone: '+91 98201 77400',
+      kycDocuments: [
+        { docType: 'Company PAN', docNumber: 'AABCB2219M', fileName: 'bkc-arts-pan.pdf', verified: true },
+        { docType: 'GSTIN Certificate', docNumber: '27AABCB2219M1Z4', fileName: 'bkc-arts-gstin.pdf', verified: true }
+      ],
+      bankDetails: {
+        accountHolderName: 'BKC Live Arts & Culture Pvt Ltd',
+        bankName: 'ICICI Bank Corporate',
+        accountNumberMasked: 'XXXXXX8812',
+        ifscCode: 'ICIC0000106',
+        upiId: 'bkclivearts@icici'
+      },
+      partnerPlan: { planKey: 'pro', planName: 'Pro Operations', status: 'active', billingCycle: 'monthly', pricePaid: 14999, validUntil: daysFromNow(28) },
+      title: 'Executive Producer',
+      organization: 'BKC Live Arts & Culture',
+      assignedVenue: {
+        name: 'Jio World Garden, BKC',
+        city: 'Mumbai',
+        address: 'Plot No. RG1A, Bandra Kurla Complex, Mumbai 400051'
+      },
+      bio: 'Curating flagship symphonic performances and open-air concerts in Mumbai BKC.',
+      interests: ['Music & Culture', 'Symphonic Concerts'],
+      skills: ['Stage Production', 'Venue Management']
+    },
+    {
+      name: 'Devika Rao',
+      email: 'deccan.organizer@eventra.in',
+      password: creds.organizerPassword || fallbackPass,
+      role: ROLES.ORGANIZER,
+      organizerId: 'ORG-DEC303',
+      verificationStatus: 'approved',
+      kycSubmittedAt: daysFromNow(-12),
+      kycReviewedAt: daysFromNow(-11),
+      phone: '+91 98492 55310',
+      kycDocuments: [
+        { docType: 'Company PAN', docNumber: 'AABCD7714K', fileName: 'deccan-pan.pdf', verified: true },
+        { docType: 'GSTIN Certificate', docNumber: '36AABCD7714K1Z2', fileName: 'deccan-gstin.pdf', verified: true }
+      ],
+      bankDetails: {
+        accountHolderName: 'Deccan & Bharat Conventions Pvt Ltd',
+        bankName: 'Axis Bank Corporate',
+        accountNumberMasked: 'XXXXXX3391',
+        ifscCode: 'UTIB0000214',
+        upiId: 'deccanconventions@axisbank'
+      },
+      partnerPlan: { planKey: 'pro', planName: 'Pro Operations', status: 'active', billingCycle: 'monthly', pricePaid: 14999, validUntil: daysFromNow(28) },
+      title: 'Managing Director',
+      organization: 'Deccan & Bharat Conventions',
+      bio: 'Producing premier startup conclaves, design weeks, and film festivals across India.',
+      interests: ['Startup & VC', 'Design & Creative', 'Cinema'],
+      skills: ['Conventions', 'Exhibitions']
+    },
+    {
       name: 'Vikram Singh',
       email: creds.staffEmail,
       password: creds.staffPassword || fallbackPass,
@@ -221,14 +286,18 @@ async function seed() {
       role: ROLES.STAFF,
       phone: '+91 98201 44556',
       title: 'VIP Concierge Lead',
-      organization: 'Meridian Live Operations',
+      organization: 'BKC Live Arts Operations',
       bio: 'Managing VIP lounge hospitality and artist green-room access in Mumbai.',
       interests: ['VIP Hospitality', 'Stage Coordination'],
       skills: ['Concierge', 'Gate Operations']
     }
   ]);
 
-  const [admin, organizer, vendor, attendee, priya, siddharth, kavya, pendingOrg, staffLead, staffVip] = users;
+  const [admin, organizer, vendor, attendee, priya, siddharth, kavya, pendingOrg, mumbaiOrganizer, deccanOrganizer, staffLead, staffVip] = users;
+  await Promise.all([
+    User.updateOne({ _id: staffLead._id }, { $set: { employedBy: organizer._id } }),
+    User.updateOne({ _id: staffVip._id }, { $set: { employedBy: mumbaiOrganizer._id } })
+  ]);
 
   console.log('[SEED] Creating Indian events and live shows with cover photography & seat layouts...');
   const events = await Event.create([
@@ -238,7 +307,7 @@ async function seed() {
       tagline: 'Enterprise AI Architecture, Cloud Infrastructure & Engineering Leadership.',
       description: 'Join 1,200+ principal engineers, CTOs, and AI researchers at Bengaluru International Exhibition Centre for two days of keynotes, production architecture sessions, and curated executive roundtables.',
       category: 'AI & Tech',
-      mode: 'hybrid',
+      mode: 'in-person',
       status: 'live',
       featured: true,
       coverImage: '/images/events/ai-summit-bengaluru.jpg',
@@ -250,8 +319,7 @@ async function seed() {
         name: 'Bengaluru International Exhibition Centre (BIEC)',
         city: 'Bengaluru',
         country: 'India',
-        address: '10th Mile, Tumkur Road, Madavara, Bengaluru 562123',
-        streamUrl: 'https://stream.eventra.in/india-ai-2026'
+        address: '10th Mile, Tumkur Road, Madavara, Bengaluru 562123'
       },
       tags: ['AI', 'Cloud', 'Engineering', 'Architecture', 'Bengaluru'],
       promoCodes: [
@@ -261,12 +329,12 @@ async function seed() {
       ],
       ticketTiers: [
         {
-          name: 'Virtual Stream Pass',
-          description: 'Full HD interactive broadcast, live Q&A, and session archive.',
+          name: 'Student & Builder Pass',
+          description: 'Full in-person access to engineering tracks, developer booths, and demo zone.',
           price: 1499,
           capacity: 500,
           sold: 382,
-          perks: ['Multi-Track Live Stream', 'Live Stage Q&A', 'On-Demand Recordings'],
+          perks: ['All Engineering Tracks', 'Expo Hall Access', 'Summit Badge'],
           color: 'cyan'
         },
         {
@@ -368,7 +436,7 @@ async function seed() {
       featured: true,
       coverImage: '/images/events/mumbai-concert.jpg',
       coverGradient: 'from-amber-500/25 via-slate-900/45 to-indigo-500/25',
-      organizer: organizer._id,
+      organizer: mumbaiOrganizer._id,
       startDate: daysFromNow(4, 19),
       endDate: daysFromNow(4, 22),
       venue: {
@@ -444,7 +512,7 @@ async function seed() {
       featured: true,
       coverImage: '/images/events/design-week-bengaluru.jpg',
       coverGradient: 'from-teal-500/25 via-slate-900/45 to-amber-500/20',
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       startDate: daysFromNow(14, 10),
       endDate: daysFromNow(15, 19),
       venue: {
@@ -502,20 +570,19 @@ async function seed() {
       tagline: 'Connecting Growth-Stage Founders with Institutional Capital at Bharat Mandapam.',
       description: 'Curated pitch sessions, 1-on-1 investor office hours, and policy roundtables for Indian startups scaling globally from New Delhi.',
       category: 'Startup & VC',
-      mode: 'hybrid',
+      mode: 'in-person',
       status: 'published',
       featured: false,
       coverImage: '/images/events/founders-conclave-delhi.jpg',
       coverGradient: 'from-indigo-600/25 via-slate-900/45 to-amber-500/25',
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       startDate: daysFromNow(22, 9),
       endDate: daysFromNow(23, 17),
       venue: {
         name: 'Bharat Mandapam Convention Centre',
         city: 'New Delhi',
         country: 'India',
-        address: 'Pragati Maidan, New Delhi 110001',
-        streamUrl: 'https://stream.eventra.in/bharat-founders'
+        address: 'Pragati Maidan, New Delhi 110001'
       },
       tags: ['Startup & VC', 'Founders', 'New Delhi', 'Fundraising'],
       promoCodes: [
@@ -571,7 +638,7 @@ async function seed() {
       featured: false,
       coverImage: '/images/events/cinema-premiere-hyderabad.jpg',
       coverGradient: 'from-amber-500/25 via-slate-900/45 to-indigo-600/25',
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       startDate: daysFromNow(8, 19),
       endDate: daysFromNow(8, 22),
       venue: {
@@ -628,31 +695,30 @@ async function seed() {
       title: 'Indian Healthcare & MedTech Symposium',
       slug: 'indian-healthcare-medtech-symposium',
       tagline: 'Digital Diagnostics, Clinical AI & Hospital Infrastructure across India.',
-      description: 'A national virtual symposium bringing together hospital CIOs, biomedical researchers, and health-tech founders across India.',
+      description: 'A national in-person symposium uniting hospital CIOs, biomedical researchers, and health-tech founders at HITEX Exhibition Centre, Hyderabad.',
       category: 'Health & Science',
-      mode: 'virtual',
+      mode: 'in-person',
       status: 'published',
       featured: false,
       coverImage: '/images/events/medtech-symposium.jpg',
       coverGradient: 'from-teal-500/25 via-slate-900/45 to-indigo-500/25',
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       startDate: daysFromNow(11, 9),
       endDate: daysFromNow(11, 17),
       venue: {
-        name: 'Eventra National Virtual Auditorium',
-        city: 'Pan-India (Online)',
+        name: 'HITEX Exhibition Centre',
+        city: 'Hyderabad',
         country: 'India',
-        address: 'Interactive HD Broadcast',
-        streamUrl: 'https://stream.eventra.in/medtech-india'
+        address: 'Izzat Nagar, Madhapur, Hyderabad 500084'
       },
-      tags: ['MedTech', 'Healthcare', 'Virtual', 'India'],
+      tags: ['MedTech', 'Healthcare', 'Conference', 'India'],
       promoCodes: [
         { code: 'MEDFREE', title: 'Clinician Grant Pass', description: '100% pass fee waiver for symposium delegates', discountPercent: 100 },
         { code: 'HEALTH20', title: 'MedTech Partner Offer', description: 'Flat 20% off on Industry Delegate passes', discountPercent: 20 },
         { code: 'WELCOME10', title: 'Welcome Privilege', description: '10% instant savings on booking', discountPercent: 10 }
       ],
       ticketTiers: [
-        { name: 'Open Clinician Pass', description: 'Complimentary access for doctors, researchers, and students.', price: 0, capacity: 1000, sold: 642, perks: ['Full Virtual Access', 'Live Q&A', 'Session Replays'], color: 'cyan' },
+        { name: 'Open Clinician Pass', description: 'Complimentary hall entry for doctors, researchers, and students.', price: 0, capacity: 1000, sold: 642, perks: ['Main Hall Access', 'Live Q&A', 'Medical Expo Floor'], color: 'cyan' },
         { name: 'Industry Delegate Pass', description: 'Includes hospital partnering tables and executive whitepaper.', price: 1299, capacity: 300, sold: 134, perks: ['Partnering Tables', 'Research Compendium'], color: 'emerald' }
       ],
       agenda: [
@@ -661,7 +727,7 @@ async function seed() {
           speakerName: 'Dr. Kavitha Subramanian',
           speakerRole: 'Director of Clinical AI, Apollo Research',
           track: 'Main Stage',
-          room: 'Virtual Stage 1',
+          room: 'HITEX Hall 1',
           startTime: '09:30',
           endTime: '10:45',
           description: 'Scaling radiology and pathology triage across regional clinical networks.',
@@ -1034,84 +1100,87 @@ async function seed() {
     }
   ]);
 
-  console.log('[SEED] Creating Vendor Exhibition Booths, RFP Contracts, Messages, Staff & Audit Logs...');
+  console.log('[SEED] Creating Vendor Service Work Orders, RFP Contracts, Messages, Staff & Audit Logs...');
   await VendorTask.create([
     {
       event: aiSummit._id,
       vendor: vendor._id,
       organizer: organizer._id,
       companyName: 'RazorCloud India',
-      contractType: 'exhibitor_booth',
-      shopCategory: 'Brand Exhibition Pavilion (2m × 2m)',
-      packageTier: 'exhibitor',
-      boothCode: 'PAV-A04',
-      deliverableTitle: 'BIEC Hall 1 Developer Showcase & Cloud Partner Pavilion',
-      deliverableNotes: 'Exhibition floor space & modular truss setup settled via Razorpay Checkout.',
+      contractType: 'service_payout',
+      shopCategory: 'Cloud Kiosk & Live Demo Engineering',
+      packageTier: 'av_production',
+      boothCode: 'WORK-A04',
+      deliverableTitle: 'BIEC Hall 1 Developer Stage Demo Infrastructure & Kiosk Setup',
+      deliverableNotes: 'Organizer-funded technical stage showcase setup, high-density Wi-Fi drop, and live LED telemetry wall. Paid to vendor upon completion.',
       status: 'approved',
+      vendorAcceptanceStatus: 'accepted',
       milestoneProgress: 100,
       dueDate: daysFromNow(3),
-      stallRent: 48000,
-      setupCost: 18000,
-      securityDeposit: 10000,
+      stallRent: 66000,
+      setupCost: 0,
+      securityDeposit: 0,
       sponsorshipValue: 66000,
-      invoiceNumber: 'INV-BOOTH-100401',
+      invoiceNumber: 'INV-VEN-100401',
       gstAmount: 11880,
-      tdsAmount: 0,
-      netPayableAmount: 87880,
-      paymentStatus: 'paid',
-      settlementReference: 'PAY-IN-904010-BOOTH',
+      tdsAmount: 6600,
+      netPayableAmount: 71280,
+      paymentStatus: 'settled',
+      payoutRequestStatus: 'released',
+      settlementReference: 'UTR-VEN-904010',
       settledAt: daysFromNow(-5),
       messages: [
         {
           sender: organizer._id,
           senderName: 'Rohan Kulkarni (Meridian Live India)',
           senderRole: 'organizer',
-          text: 'Welcome to BIEC Hall 1! Your 15A power drop and fascia graphics for PAV-A04 are scheduled for load-in at 06:30 AM.'
+          text: 'Welcome to BIEC Hall 1! Please complete the demo wall cabling and 15A UPS rack setup at WORK-A04 before 06:30 AM.'
         },
         {
           sender: vendor._id,
           senderName: 'Meera Iyer (RazorCloud India)',
           senderRole: 'vendor',
-          text: 'Confirmed! Our 4-person setup team will carry the truss artwork and badge scanner by 06:45 AM.'
+          text: 'Completed installation and tested failover power. Work order payout received cleanly!'
         }
       ]
     },
     {
       event: foundersConclave._id,
       vendor: vendor._id,
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       companyName: 'RazorCloud India',
-      contractType: 'exhibitor_booth',
-      shopCategory: 'Flagship Brand Pavilion (6m × 4m)',
-      packageTier: 'platinum',
-      boothCode: 'PAV-P08',
-      deliverableTitle: 'Bharat Mandapam Flagship Partner Pavilion & VIP Lounge',
-      deliverableNotes: 'Includes 6m × 4m floor space, electrical load & fabrication setup. Settle via Razorpay Checkout.',
-      status: 'in_progress',
-      milestoneProgress: 40,
+      contractType: 'service_payout',
+      shopCategory: 'Stage AV & Keynote Production',
+      packageTier: 'av_production',
+      boothCode: 'WORK-P08',
+      deliverableTitle: 'Bharat Mandapam Keynote Audio-Visual & Live Telemetry Rig',
+      deliverableNotes: 'Hired by organiser for dual-screen keynote projection, confidence monitors, and live founder pitch timer.',
+      status: 'pending',
+      vendorAcceptanceStatus: 'pending',
+      milestoneProgress: 0,
       dueDate: daysFromNow(12),
-      stallRent: 115000,
-      setupCost: 45000,
-      securityDeposit: 20000,
-      sponsorshipValue: 160000,
-      invoiceNumber: 'INV-BOOTH-100488',
-      gstAmount: 28800,
-      tdsAmount: 0,
-      netPayableAmount: 208800,
-      paymentStatus: 'invoice_sent',
+      stallRent: 150000,
+      setupCost: 0,
+      securityDeposit: 0,
+      sponsorshipValue: 150000,
+      invoiceNumber: 'INV-VEN-100488',
+      gstAmount: 27000,
+      tdsAmount: 15000,
+      netPayableAmount: 162000,
+      paymentStatus: 'unpaid',
       messages: [
         {
-          sender: organizer._id,
-          senderName: 'Rohan Kulkarni (Meridian Live India)',
+          sender: deccanOrganizer._id,
+          senderName: 'Devika Rao (Deccan & Bharat Conventions)',
           senderRole: 'organizer',
-          text: 'Hall 2 corner plot PAV-P08 is reserved for your pavilion. Complete Razorpay invoice settlement to lock electrical clearance.'
+          text: 'Hi Meera, we would like to hire RazorCloud India for Hall 2 keynote AV & telemetry setup (₹1,62,000 net payout). Please review SOW terms and Accept Work Order to begin.'
         }
       ]
     },
     {
       event: mumbaiConcert._id,
       vendor: kavya._id,
-      organizer: organizer._id,
+      organizer: mumbaiOrganizer._id,
       companyName: 'CloudScale Stage & Acoustic AV',
       contractType: 'service_payout',
       packageTier: 'av_production',
@@ -1145,6 +1214,8 @@ async function seed() {
       status: 'pending',
       paymentStatus: 'unpaid',
       dueDate: daysFromNow(4),
+      proposalOpensAt: daysFromNow(-1),
+      proposalDeadline: daysFromNow(3),
       sowClauses: [
         '1. Scope of Delivery: 1,200 NFC-enabled delegate badges and 6 check-in kiosks operational 2 hours prior to doors.',
         '2. SLA & Uptime: Sub-3-second badge print latency with 99.9% offline cache resilience.',
@@ -1162,7 +1233,7 @@ async function seed() {
     {
       event: foundersConclave._id,
       vendor: vendor._id,
-      organizer: organizer._id,
+      organizer: deccanOrganizer._id,
       contractType: 'rfp_escrow',
       rfpStatus: 'delivered',
       milestoneProgress: 100,
@@ -1189,8 +1260,8 @@ async function seed() {
       ],
       messages: [
         {
-          sender: organizer._id,
-          senderName: 'Rohan Kulkarni (Meridian Live India)',
+          sender: deccanOrganizer._id,
+          senderName: 'Devika Rao (Deccan & Bharat Conventions)',
           senderRole: 'organizer',
           text: 'Escrow funded via Razorpay. Please test redundant fiber failover 4 hours before keynote doors.'
         },
@@ -1218,19 +1289,7 @@ async function seed() {
       checkInsProcessed: 42
     },
     {
-      organizer: organizer._id,
-      event: mumbaiConcert._id,
-      staffUser: staffLead._id,
-      employeeCode: 'EMP-MUM-02',
-      staffRole: 'Gate Check-In Officer',
-      assignedGate: 'BKC Gate 1 - Gold Orchestra',
-      shiftStart: '17:30',
-      shiftEnd: '23:00',
-      status: 'active',
-      checkInsProcessed: 18
-    },
-    {
-      organizer: organizer._id,
+      organizer: mumbaiOrganizer._id,
       event: mumbaiConcert._id,
       staffUser: staffVip._id,
       employeeCode: 'EMP-MUM-03',

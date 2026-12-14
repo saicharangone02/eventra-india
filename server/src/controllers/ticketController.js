@@ -15,7 +15,7 @@ import {
 } from '../services/qrService.js';
 import { sendTicketConfirmationEmail, sendWaitlistAvailableEmail } from '../services/emailService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { validatePromoCodeForUser } from '../utils/promoHelper.js';
+import { validatePromoCodeForUser, redeemEventCouponAtomic } from '../utils/promoHelper.js';
 import {
   createBulkBatchCode,
   verifyOrganizerIdentityMatch,
@@ -23,20 +23,26 @@ import {
   normalizeBulkDelegates
 } from '../utils/bulkTicketHelper.js';
 import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
+import { assertOrganizerOwnsEvent } from '../utils/organizerIsolation.js';
 
-async function assertGatePermission(user, event) {
+async function assertGatePermission(user, event, requiredPermission = 'qr_verification') {
+  if (!event) throw new ApiError(404, 'Event not found.');
   if (user.role === ROLES.SUPER_ADMIN) return { gate: 'Admin Override' };
-  if (user.role === ROLES.ORGANIZER && String(event.organizer) === String(user._id)) {
+  if (user.role === ROLES.ORGANIZER) {
+    assertOrganizerOwnsEvent(user, event, 'verify passes or access event gate operations');
     return { gate: 'Organizer Desk' };
   }
   if (user.role === ROLES.STAFF) {
     const assignment = await StaffAssignment.findOne({ event: event._id, staffUser: user._id });
-    if (!assignment) {
-      throw new ApiError(403, 'You are not assigned as ground staff for this event.');
+    if (!assignment || ['revoked', 'inactive'].includes(assignment.status) || assignment.invitationStatus === 'revoked') {
+      throw new ApiError(403, 'You do not have active ground staff access for this event.');
+    }
+    if (requiredPermission && !(assignment.permissions || []).includes(requiredPermission)) {
+      throw new ApiError(403, `Access denied: missing "${requiredPermission}" permission for this event.`);
     }
     return { gate: assignment.assignedGate, assignment };
   }
-  throw new ApiError(403, 'Only event organizers, admins, or assigned ground staff can verify/admit passes.');
+  throw new ApiError(403, 'Only event organizers, admins, or assigned ground staff can access event operations.');
 }
 
 export const bookTicket = asyncHandler(async (req, res) => {
@@ -72,15 +78,17 @@ export const bookTicket = asyncHandler(async (req, res) => {
   const tier = event.ticketTiers.id(tierId);
   if (!tier) throw new ApiError(404, 'Selected ticket tier not found.');
 
-  let discountPercent = 0;
+  let discountAmount = 0;
   let appliedPromo = '';
+  const subtotal = tier.price * qty;
   if (promoCode && String(promoCode).trim()) {
     const validatedPromo = await validatePromoCodeForUser({
       event,
       code: promoCode,
-      userId: req.user._id
+      userId: req.user._id,
+      subtotal
     });
-    discountPercent = validatedPromo.discountPercent;
+    discountAmount = validatedPromo.calculatedDiscount;
     appliedPromo = validatedPromo.cleanCode;
   }
 
@@ -102,8 +110,6 @@ export const bookTicket = asyncHandler(async (req, res) => {
     throw new ApiError(409, `Not enough seats left in ${tier.name}.`);
   }
 
-  const subtotal = tier.price * qty;
-  const discountAmount = Math.round((subtotal * discountPercent) / 100);
   const totalPaid = Math.max(0, subtotal - discountAmount);
 
   const ticketCode = createTicketCode();
@@ -145,13 +151,12 @@ export const bookTicket = asyncHandler(async (req, res) => {
   });
 
   if (appliedPromo) {
-    await Event.updateOne(
-      { _id: reservedEvent._id, 'promoCodes.code': appliedPromo },
-      {
-        $inc: { 'promoCodes.$.usedCount': 1 },
-        $addToSet: { 'promoCodes.$.usedBy': req.user._id }
-      }
-    );
+    await redeemEventCouponAtomic({
+      eventId: reservedEvent._id,
+      code: appliedPromo,
+      userId: req.user._id,
+      discountAmount
+    });
   }
 
   await Notification.create({
@@ -345,6 +350,14 @@ export const verifyQrTicket = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'QR scan data or ticket code is required.');
   }
 
+  if (req.user.role !== ROLES.SUPER_ADMIN && !eventId) {
+    throw new ApiError(400, 'Please select your authorised event before verifying QR passes.');
+  }
+  if (eventId) {
+    const selectedEvent = await Event.findById(eventId).populate('organizer', 'organization organizerId');
+    await assertGatePermission(req.user, selectedEvent, 'qr_verification');
+  }
+
   const parsed = verifyQrPayload(codeOrPayload);
   if (!parsed) {
     return res.json({
@@ -358,7 +371,7 @@ export const verifyQrTicket = asyncHandler(async (req, res) => {
 
   const ticket = await Ticket.findOne({ ticketCode: parsed.ticketCode })
     .populate('attendee', 'name email organization title phone')
-    .populate('event', 'title organizer venue startDate');
+    .populate({ path: 'event', select: 'title organizer venue startDate', populate: { path: 'organizer', select: 'organization organizerId' } });
 
   if (!ticket) {
     return res.json({
@@ -370,6 +383,9 @@ export const verifyQrTicket = asyncHandler(async (req, res) => {
     });
   }
 
+  // Enforce strict organisation/event authorization BEFORE returning any event title or attendee details
+  await assertGatePermission(req.user, ticket.event, 'qr_verification');
+
   if (eventId && String(ticket.event._id) !== String(eventId)) {
     return res.json({
       success: true,
@@ -380,8 +396,15 @@ export const verifyQrTicket = asyncHandler(async (req, res) => {
     });
   }
 
-  await assertGatePermission(req.user, ticket.event);
-
+  if (ticket.status === 'pending_payment') {
+    return res.json({
+      success: true,
+      valid: false,
+      verifiedSignature: parsed.verifiedSignature,
+      reason: 'Cash payment for this booking is still Pending confirmation.',
+      ticket
+    });
+  }
   if (ticket.status === 'cancelled') {
     return res.json({
       success: true,
@@ -411,6 +434,14 @@ export const checkInTicket = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Ticket code or QR payload is required.');
   }
 
+  if (req.user.role !== ROLES.SUPER_ADMIN && !eventId) {
+    throw new ApiError(400, 'Please select your authorised event before admitting QR passes.');
+  }
+  if (eventId) {
+    const selectedEvent = await Event.findById(eventId).populate('organizer', 'organization organizerId');
+    await assertGatePermission(req.user, selectedEvent, 'attendance_management');
+  }
+
   const parsed = verifyQrPayload(codeOrPayload);
   if (!parsed) {
     throw new ApiError(400, 'Invalid or tampered QR payload signature.');
@@ -418,17 +449,21 @@ export const checkInTicket = asyncHandler(async (req, res) => {
 
   const ticket = await Ticket.findOne({ ticketCode: parsed.ticketCode })
     .populate('attendee', 'name email organization title')
-    .populate('event', 'title organizer');
+    .populate({ path: 'event', select: 'title organizer', populate: { path: 'organizer', select: 'organization organizerId' } });
 
   if (!ticket) {
     throw new ApiError(404, `No ticket found matching "${parsed.ticketCode}".`);
   }
+
+  const gateCtx = await assertGatePermission(req.user, ticket.event, 'attendance_management');
+
   if (eventId && String(ticket.event._id) !== String(eventId)) {
     throw new ApiError(400, 'Ticket belongs to a different event.');
   }
 
-  const gateCtx = await assertGatePermission(req.user, ticket.event);
-
+  if (ticket.status === 'pending_payment') {
+    throw new ApiError(400, 'Cash payment for this pass is still Pending. Confirm cash collection before admission.');
+  }
   if (ticket.status === 'cancelled') {
     throw new ApiError(400, 'This ticket has been cancelled and is invalid for entry.');
   }
@@ -475,10 +510,10 @@ export const checkInTicket = asyncHandler(async (req, res) => {
 });
 
 export const getEventAttendees = asyncHandler(async (req, res) => {
-  const event = await Event.findById(req.params.eventId);
+  const event = await Event.findById(req.params.eventId).populate('organizer', 'organization organizerId');
   if (!event) throw new ApiError(404, 'Event not found.');
 
-  await assertGatePermission(req.user, event);
+  await assertGatePermission(req.user, event, 'view_bookings');
 
   const tickets = await Ticket.find({ event: event._id })
     .populate('attendee', 'name email organization title role phone')
@@ -629,6 +664,7 @@ export const bookBulkTicketsByOrganizer = asyncHandler(async (req, res) => {
     'name email organization phone role status verificationStatus organizerId bankDetails'
   );
   if (!event) throw new ApiError(404, 'Event not found.');
+  assertOrganizerOwnsEvent(req.user, event, 'issue bulk passes');
   assertEventOpenForRegistration(event, ApiError);
 
   const targetOrganizer = event.organizer;

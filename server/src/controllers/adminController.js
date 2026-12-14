@@ -4,6 +4,7 @@ import { Event } from '../models/Event.js';
 import { Ticket } from '../models/Ticket.js';
 import { Payment } from '../models/Payment.js';
 import { AuditLog } from '../models/AuditLog.js';
+import { ContactInquiry } from '../models/ContactInquiry.js';
 import { VendorTask } from '../models/VendorTask.js';
 import { StaffAssignment } from '../models/StaffAssignment.js';
 import { Notification } from '../models/Notification.js';
@@ -17,16 +18,17 @@ import { createSafeSearchRegex, ensureMinLengthPassword } from '../utils/securit
 import { buildPartnerPlanSubdoc, findPlanForRole } from '../utils/partnerPlans.js';
 
 export const getPlatformOverview = asyncHandler(async (_req, res) => {
-  const [usersCount, eventsCount, pendingEventsCount, pendingKycCount, tickets, vendorTasks, auditLogs, usersByRole, config] =
+  const [usersCount, eventsCount, pendingEventsCount, pendingKycCount, openInquiriesCount, tickets, vendorTasks, auditLogs, usersByRole, config] =
     await Promise.all([
       User.countDocuments(),
       Event.countDocuments(),
       Event.countDocuments({ moderationStatus: 'pending_review' }),
       User.countDocuments({
         verificationStatus: 'pending_review',
-        'partnerPlan.status': { $ne: 'pending_payment' },
+        $or: [{ role: { $ne: ROLES.ORGANIZER } }, { 'partnerPlan.status': { $ne: 'pending_payment' } }],
         'kycDocuments.1': { $exists: true }
       }),
+      ContactInquiry.countDocuments({ status: { $ne: 'resolved' } }),
       Ticket.find({ status: { $ne: 'cancelled' } }),
       VendorTask.find(),
       AuditLog.find().sort({ createdAt: -1 }).limit(30),
@@ -49,6 +51,7 @@ export const getPlatformOverview = asyncHandler(async (_req, res) => {
       eventsCount,
       pendingEventsCount,
       pendingKycCount,
+      openInquiriesCount,
       ticketsIssued: tickets.reduce((s, t) => s + t.quantity, 0),
       grossRevenue,
       sponsorshipPipeline,
@@ -273,7 +276,7 @@ export const verifyUserKyc = asyncHandler(async (req, res) => {
 
   if (
     decision === 'approved' &&
-    [ROLES.ORGANIZER, ROLES.VENDOR].includes(target.role) &&
+    target.role === ROLES.ORGANIZER &&
     target.partnerPlan?.status === 'pending_payment'
   ) {
     throw new ApiError(
@@ -286,7 +289,7 @@ export const verifyUserKyc = asyncHandler(async (req, res) => {
     [ROLES.ORGANIZER, ROLES.VENDOR].includes(target.role) &&
     (!Array.isArray(target.kycDocuments) || target.kycDocuments.length < 2)
   ) {
-    throw new ApiError(400, 'Partner must upload at least 2 valid KYC documents after paying subscription before approval.');
+    throw new ApiError(400, 'Partner must upload at least 2 valid KYC documents before approval.');
   }
 
   target.verificationStatus = decision;
@@ -413,7 +416,14 @@ export const moderateEvent = asyncHandler(async (req, res) => {
   if (!event) throw new ApiError(404, 'Event not found.');
 
   if (moderationStatus) event.moderationStatus = moderationStatus;
-  if (status) event.status = status;
+  if (status) {
+    event.status = status;
+    if (status === 'published' && !event.publishedAt) {
+      event.publishedAt = new Date();
+    } else if (status === 'draft') {
+      event.publishedAt = null;
+    }
+  }
   if (typeof featured === 'boolean') event.featured = featured;
   await event.save();
   await closeEndedEventPolls(event, req.app.get('io'));
@@ -451,8 +461,7 @@ export const updatePlatformConfig = asyncHandler(async (req, res) => {
     'gstRatePercent',
     'requireKycForPartners',
     'requireAdminEventApproval',
-    'organizerPlans',
-    'vendorPlans'
+    'organizerPlans'
   ];
 
   for (const field of editableFields) {
@@ -460,6 +469,7 @@ export const updatePlatformConfig = asyncHandler(async (req, res) => {
       config[field] = req.body[field];
     }
   }
+  config.vendorPlans = [];
   await config.save();
 
   await AuditLog.create({
@@ -519,7 +529,7 @@ export const getAdminFinancialHub = asyncHandler(async (_req, res) => {
       .populate('organizer', 'name email organization')
       .sort({ updatedAt: -1 })
       .limit(150),
-    Payment.find({ paymentStatus: 'succeeded' }).select(
+    Payment.find({ paymentStatus: { $in: ['succeeded', 'paid'] } }).select(
       'paymentType totalAmount subtotal taxAmount platformFee platformCommission organizerNetShare collectedInto settlementStatus'
     ),
     getSingletonConfig()
@@ -570,8 +580,9 @@ export const getAdminFinancialHub = asyncHandler(async (_req, res) => {
     vendorContracts,
     plans: {
       organizerPlans: config.organizerPlans || [],
-      vendorPlans: config.vendorPlans || []
-    }
+      vendorPlans: []
+    },
+    vendorFacilitationFeePercent: config.vendorFacilitationFeePercent ?? 4
   });
 });
 
@@ -579,8 +590,11 @@ export const adminAssignPartnerPlan = asyncHandler(async (req, res) => {
   const { planKey, status = 'active' } = req.body || {};
   const target = await User.findById(req.params.id);
   if (!target) throw new ApiError(404, 'Partner account not found.');
-  if (![ROLES.ORGANIZER, ROLES.VENDOR].includes(target.role)) {
-    throw new ApiError(400, 'Partner plans apply only to Organizer and Vendor accounts.');
+  if (target.role === ROLES.VENDOR) {
+    throw new ApiError(400, 'Vendor accounts have ₹0 subscription plans. Adjust Vendor Commission % in Commission & Rules instead.');
+  }
+  if (target.role !== ROLES.ORGANIZER) {
+    throw new ApiError(400, 'Partner subscription packages apply only to Organizer accounts.');
   }
 
   const config = await getSingletonConfig();
@@ -671,4 +685,133 @@ export const adminReleaseVendorPayout = asyncHandler(async (req, res) => {
   });
 
   res.json({ success: true, task, utrReference: ref, releasedAmount: netReleased });
+});
+
+export const listContactInquiries = asyncHandler(async (_req, res) => {
+  const [inquiries, organizers] = await Promise.all([
+    ContactInquiry.find()
+      .populate('senderUser', 'name email role organization')
+      .populate('relatedOrganizer', 'name email organization organizerId')
+      .populate('relatedEvent', 'title startDate venue.city')
+      .sort({ updatedAt: -1 })
+      .limit(200),
+    User.find({ role: ROLES.ORGANIZER, status: 'active' })
+      .select('name email organization organizerId')
+      .sort({ organization: 1, name: 1 })
+  ]);
+  res.json({ success: true, inquiries, organizers });
+});
+
+export const updateContactInquiryStatus = asyncHandler(async (req, res) => {
+  const { status, adminNote, relatedOrganizerId, relatedEventId, priority } = req.body || {};
+  const inquiry = await ContactInquiry.findById(req.params.id);
+  if (!inquiry) throw new ApiError(404, 'Contact inquiry not found.');
+
+  if (status !== undefined) {
+    if (!['open', 'in_progress', 'resolved'].includes(status)) {
+      throw new ApiError(400, 'Status must be open, in_progress, or resolved.');
+    }
+    inquiry.status = status;
+    if (status === 'resolved') {
+      inquiry.resolvedBy = req.user._id;
+      inquiry.resolvedAt = new Date();
+    }
+  }
+
+  if (priority && ['normal', 'high', 'urgent'].includes(priority)) {
+    inquiry.priority = priority;
+  }
+
+  if (adminNote !== undefined) {
+    inquiry.adminNote = String(adminNote).trim();
+  }
+
+  let newlyAssignedOrg = null;
+  if (relatedOrganizerId !== undefined) {
+    if (!relatedOrganizerId) {
+      inquiry.relatedOrganizer = undefined;
+    } else {
+      const org = await User.findById(relatedOrganizerId).select('name email organization role');
+      if (!org || org.role !== ROLES.ORGANIZER) {
+        throw new ApiError(404, 'Assigned organizer account not found.');
+      }
+      if (String(inquiry.relatedOrganizer || '') !== String(org._id)) {
+        newlyAssignedOrg = org;
+      }
+      inquiry.relatedOrganizer = org._id;
+      if (inquiry.status === 'open') {
+        inquiry.status = 'in_progress';
+      }
+    }
+  }
+
+  if (relatedEventId) {
+    const ev = await Event.findById(relatedEventId).select('_id organizer');
+    if (ev) {
+      inquiry.relatedEvent = ev._id;
+      if (!inquiry.relatedOrganizer && ev.organizer) {
+        inquiry.relatedOrganizer = ev.organizer;
+      }
+    }
+  }
+
+  const updateSummaryParts = [];
+  if (newlyAssignedOrg) {
+    updateSummaryParts.push(`Assigned complaint thread to Organiser ${newlyAssignedOrg.organization || newlyAssignedOrg.name}.`);
+  }
+  if (status) {
+    updateSummaryParts.push(`Updated status to ${status.replace('_', ' ').toUpperCase()}.`);
+  }
+  if (adminNote && String(adminNote).trim()) {
+    updateSummaryParts.push(`Resolution Note: ${String(adminNote).trim()}`);
+  }
+  if (updateSummaryParts.length) {
+    inquiry.messages.push({
+      sender: req.user._id,
+      senderName: req.user.name || 'Super Admin',
+      senderRole: req.user.role,
+      text: updateSummaryParts.join(' ')
+    });
+  }
+
+  await inquiry.save();
+
+  if (newlyAssignedOrg) {
+    await Notification.create({
+      user: newlyAssignedOrg._id,
+      title: `Complaint Assigned (${inquiry.referenceId})`,
+      message: `Super Admin assigned "${inquiry.topic}" from ${inquiry.name} to your organisation for resolution.`,
+      type: 'system',
+      link: '/organizer/dashboard'
+    });
+  }
+
+  if (status === 'resolved' && inquiry.email) {
+    import('../services/emailService.js').then(({ sendEmail }) =>
+      sendEmail({
+        to: inquiry.email,
+        subject: `Eventra Complaint Resolved [${inquiry.referenceId}]`,
+        text: `Hi ${inquiry.name},\n\nYour support / complaint reference ${inquiry.referenceId} (${inquiry.topic}) has been marked RESOLVED.\n${inquiry.adminNote ? `\nResolution Summary: ${inquiry.adminNote}\n` : ''}\nThank you for helping us keep Eventra India reliable.\n— Eventra Support`
+      }).catch(() => {})
+    );
+  }
+
+  await AuditLog.create({
+    actor: req.user._id,
+    actorEmail: req.user.email,
+    actorRole: req.user.role,
+    action: 'INQUIRY_COMPLAINT_UPDATED',
+    targetType: 'ContactInquiry',
+    targetId: inquiry.referenceId,
+    details: updateSummaryParts.join(' ') || `Updated ${inquiry.referenceId}`
+  });
+
+  const populated = await ContactInquiry.findById(inquiry._id)
+    .populate('senderUser', 'name email role organization')
+    .populate('relatedOrganizer', 'name email organization organizerId')
+    .populate('relatedEvent', 'title startDate venue.city');
+
+  req.app?.get('io')?.to(`inquiry:${inquiry._id}`).emit('inquiry:updated', populated);
+
+  res.json({ success: true, inquiry: populated });
 });

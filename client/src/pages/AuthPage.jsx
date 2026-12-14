@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { LogIn, ArrowRight, ShieldCheck, Mail, KeyRound } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
-import { useAuth } from '../context/AuthContext.jsx';
+import { useAuth, getRoleDashboardPath } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { BrandLogo } from '../components/ui/BrandLogo.jsx';
 import { ForgotPasswordModal } from '../components/auth/ForgotPasswordModal.jsx';
@@ -53,9 +53,9 @@ export function AuthPage() {
     if (mode === 'login') {
       setSubmitting(true);
       try {
-        const user = await login(form.email, form.password);
+        const user = await login(form.email, form.password, 'user');
         toast(`Signed in as ${user.name}`, 'success');
-        navigate('/dashboard');
+        navigate(getRoleDashboardPath(user.role));
       } catch (err) {
         toast(err.message, 'error');
       } finally {
@@ -99,7 +99,7 @@ export function AuthPage() {
     <div className="max-w-xl mx-auto px-4 py-10 sm:py-14">
       <GlassCard className="p-6 sm:p-9 space-y-6">
         <div className="pb-4 border-b border-[#EFECE4] flex flex-wrap items-center justify-between gap-3">
-          <BrandLogo size="sm" tagline="Member & Partner Access" />
+          <BrandLogo size="sm" tagline="Customer Sign In & Passes" />
           <div className="flex p-1 rounded-xl bg-[#FAF8F4] border border-[#E2DDD2] shrink-0">
             <button
               type="button"
@@ -134,8 +134,8 @@ export function AuthPage() {
           </h1>
           <p className="text-sm text-[#6B6B73] mt-1">
             {mode === 'login'
-              ? 'Sign in with your verified credentials to access booked passes, live polls, or your role workspace.'
-              : 'Create a member account to pick seats, book shows, and download instant QR passes.'}
+              ? 'Customer login for attendees to view bookings, QR passes, and live event polls.'
+              : 'Create a customer account to pick seats, book shows, and download instant QR passes.'}
           </p>
         </div>
 
@@ -305,17 +305,13 @@ export function AuthPage() {
         </form>
 
         <div className="pt-4 border-t border-[#EFECE4] space-y-3">
-          <div className="flex items-center gap-2 text-xs text-[#6B6B73]">
-            <ShieldCheck className="w-4 h-4 text-[#065F46] shrink-0" />
-            <span>Authenticated via JWT tokens and encrypted credentials.</span>
-          </div>
           <div className="flex flex-wrap items-center justify-between gap-3 text-xs pt-1">
-            <span className="text-[#6B6B73]">Hosting events or operating a vendor stall?</span>
+            <span className="text-[#6B6B73]">Hosting events or supplying services?</span>
             <Link
-              to="/partners"
+              to="/partner-program"
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#FAF8F4] hover:bg-[#ECFDF5] border border-[#E2DDD2] hover:border-[#047857] text-[#065F46] font-semibold transition-colors"
             >
-              Register as Organizer or Vendor <ArrowRight className="w-3.5 h-3.5" />
+              Partner With Eventra <ArrowRight className="w-3.5 h-3.5" />
             </Link>
           </div>
         </div>

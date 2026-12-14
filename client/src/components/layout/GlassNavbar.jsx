@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   Bell, Compass, LayoutDashboard, UserCircle, LogOut,
-  Menu, X, Sparkles, Search, Home, Sun, Moon, CheckCheck
+  Menu, X, Sparkles, Search, Home, Sun, Moon, CheckCheck, CalendarCheck2, Building2, Mail
 } from 'lucide-react';
-import { useAuth } from '../../context/AuthContext.jsx';
+import { useAuth, getRoleDashboardPath } from '../../context/AuthContext.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
 import { apiRequest } from '../../services/api.js';
 import { BrandLogo } from '../ui/BrandLogo.jsx';
@@ -16,8 +16,9 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
   const navigate = useNavigate();
   const location = useLocation();
   const notifRef = useRef(null);
+  const menuRef = useRef(null);
 
-  const [mobileOpen, setMobileOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [notifications, setNotifications] = useState([]);
   const [unreadCount, setUnreadCount] = useState(0);
@@ -42,18 +43,24 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
 
   useEffect(() => {
     setNotifOpen(false);
-    setMobileOpen(false);
+    setMenuOpen(false);
   }, [location.pathname]);
 
   useEffect(() => {
-    if (!notifOpen) return undefined;
+    if (!notifOpen && !menuOpen) return undefined;
     const handleOutside = (e) => {
-      if (notifRef.current && !notifRef.current.contains(e.target)) {
+      if (notifOpen && notifRef.current && !notifRef.current.contains(e.target)) {
         setNotifOpen(false);
+      }
+      if (menuOpen && menuRef.current && !menuRef.current.contains(e.target)) {
+        setMenuOpen(false);
       }
     };
     const handleEscape = (e) => {
-      if (e.key === 'Escape') setNotifOpen(false);
+      if (e.key === 'Escape') {
+        setNotifOpen(false);
+        setMenuOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleOutside);
     document.addEventListener('keydown', handleEscape);
@@ -61,10 +68,10 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEscape);
     };
-  }, [notifOpen]);
+  }, [notifOpen, menuOpen]);
 
   const handleToggleNotif = () => {
-    setMobileOpen(false);
+    setMenuOpen(false);
     setNotifOpen((prev) => {
       const next = !prev;
       if (next) fetchNotifications();
@@ -96,7 +103,7 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
 
   const handleLogout = async () => {
     setNotifOpen(false);
-    setMobileOpen(false);
+    setMenuOpen(false);
     await logout();
     navigate('/');
   };
@@ -122,66 +129,33 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
           <span className="hidden sm:inline-flex"><BrandLogo size="md" tagline="Live Events • India" /></span>
         </Link>
 
-        <div className="hidden md:flex items-center gap-1">
-          <NavLink to="/" end className={navLinkClass}>
-            <Home className="w-4 h-4" /> Home
-          </NavLink>
+        <div className="hidden md:flex items-center gap-1.5">
           <NavLink to="/explore" className={navLinkClass}>
             <Compass className="w-4 h-4" /> Shows &amp; Events
           </NavLink>
           {isAuthenticated && (
-            <NavLink to="/dashboard" className={navLinkClass}>
+            <NavLink to={getRoleDashboardPath(user?.role)} className={navLinkClass}>
               <LayoutDashboard className="w-4 h-4" /> {user?.role === 'attendee' ? 'My Passes' : 'Workspace'}
             </NavLink>
           )}
-          {isAuthenticated && (
-            <NavLink to="/profile" className={navLinkClass}>
-              <UserCircle className="w-4 h-4" /> Profile
-            </NavLink>
-          )}
+          <NavLink to="/partner-program" className={navLinkClass}>
+            <Sparkles className="w-4 h-4 text-[#D97706]" /> Partner With Eventra
+          </NavLink>
+          <NavLink to="/contact" className={navLinkClass}>
+            <Mail className="w-4 h-4 text-[#065F46]" /> Contact Us
+          </NavLink>
         </div>
 
-        <div className="flex items-center gap-1.5 sm:gap-2">
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            aria-label="Open command search"
-            className="flex lg:hidden p-2 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E4E4E7] text-[#71717A] hover:text-[#065F46] transition-colors cursor-pointer"
-          >
-            <Search className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={onOpenPalette}
-            className="hidden lg:flex items-center gap-2 px-3 py-1.5 rounded-xl bg-white hover:bg-[#FAF9F6] border border-[#E4E4E7] text-xs text-[#71717A] transition-colors cursor-pointer"
-          >
-            <Search className="w-3.5 h-3.5 text-[#065F46]" />
-            <span>Search...</span>
-            <kbd className="px-1.5 py-0.5 rounded bg-[#FAF9F6] border border-[#E4E4E7] font-mono text-[10px] text-[#71717A]">
-              ⌘K
-            </kbd>
-          </button>
-
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={toggleTheme}
-            title={isDark ? 'Switch to Light theme' : 'Switch to Dark theme'}
-            aria-label={isDark ? 'Switch to Light theme' : 'Switch to Dark theme'}
-            className="p-2 rounded-xl bg-white hover:bg-[#FBF9F5] border border-[#E2DDD2] text-[#141413] transition-colors cursor-pointer"
+            aria-label={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
+            className="p-2 rounded-xl border bg-white hover:bg-[#FAF9F6] border-[#E4E4E7] text-[#18181B] transition-colors cursor-pointer"
           >
             {isDark ? <Sun className="w-4 h-4 text-[#FBBF24]" /> : <Moon className="w-4 h-4 text-[#065F46]" />}
           </button>
-
-          <button
-            type="button"
-            onClick={onOpenCopilot}
-            className="flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-xl bg-white hover:bg-[#FBF9F5] border border-[#E2DDD2] text-[#141413] text-xs sm:text-sm font-semibold transition-colors cursor-pointer"
-          >
-            <Sparkles className="w-4 h-4 text-[#D97706]" />
-            <span className="hidden sm:inline">Concierge</span>
-          </button>
-
           {isAuthenticated ? (
             <>
               <div ref={notifRef} className="sm:relative">
@@ -278,83 +252,130 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
                 )}
               </div>
 
-              <div className="hidden xl:flex items-center gap-2 pl-2 border-l border-[#E4E4E7]">
+              <div className="hidden lg:flex items-center gap-2 pl-2 border-l border-[#E4E4E7]">
                 <div className="text-right leading-tight">
                   <p className="text-xs font-semibold text-[#18181B]">{user.name}</p>
                   {user.role !== 'attendee' && <RoleBadge role={user.role} />}
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={handleLogout}
-                title="Sign out"
-                className="p-2 rounded-xl bg-white hover:bg-[#FFF1F2] border border-[#E4E4E7] hover:border-[#FECDD3] text-[#71717A] hover:text-[#E11D48] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
             </>
           ) : (
-            <div className="hidden sm:flex items-center gap-2">
-              <Link to="/partners">
-                <NeonButton variant="glass" size="sm">Partner Portal</NeonButton>
-              </Link>
-              <Link to="/auth">
-                <NeonButton variant="cyan" size="sm">Sign In</NeonButton>
-              </Link>
-            </div>
+            <Link to="/auth" className="hidden sm:inline-flex">
+              <NeonButton variant="cyan" size="sm">Sign In</NeonButton>
+            </Link>
           )}
 
-          <button
-            type="button"
-            onClick={() => {
-              setNotifOpen(false);
-              setMobileOpen((v) => !v);
-            }}
-            aria-label="Toggle menu"
-            className="md:hidden p-2 rounded-xl bg-white border border-[#E4E4E7] text-[#18181B]"
-          >
-            {mobileOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
-          </button>
+          <div ref={menuRef} className="relative">
+            <button
+              type="button"
+              onClick={() => {
+                setNotifOpen(false);
+                setMenuOpen((v) => !v);
+              }}
+              aria-label={menuOpen ? 'Close navigation menu' : 'Open navigation menu'}
+              aria-expanded={menuOpen}
+              className={`inline-flex items-center gap-2 px-2.5 py-2 rounded-xl border transition-colors cursor-pointer ${
+                menuOpen
+                  ? 'bg-[#ECFDF5] border-[#065F46] text-[#065F46]'
+                  : 'bg-white hover:bg-[#FAF9F6] border-[#E4E4E7] text-[#18181B]'
+              }`}
+            >
+              {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+              <span className="hidden sm:inline text-xs font-semibold">Menu</span>
+            </button>
+
+            {menuOpen && (
+              <div
+                role="menu"
+                aria-label="Navigation menu"
+                className="fixed inset-x-3 top-16 sm:absolute sm:inset-x-auto sm:right-0 sm:top-full sm:mt-3 sm:w-80 bg-white border border-[#E4E4E7] shadow-2xl rounded-2xl p-4 space-y-4 z-50 max-h-[82vh] overflow-y-auto"
+              >
+                <div className="space-y-1">
+                  <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">Discover</p>
+                  <NavLink to="/" end onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                    <Home className="w-4 h-4" /> Home
+                  </NavLink>
+                  <NavLink to="/explore" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                    <Compass className="w-4 h-4" /> Shows &amp; Events
+                  </NavLink>
+                  <NavLink to="/contact" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                    <Mail className="w-4 h-4 text-[#065F46]" /> Contact Us
+                  </NavLink>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenPalette?.();
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium text-[#6B6B73] hover:text-[#141413] hover:bg-[#F5F2EB] transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2"><Search className="w-4 h-4 text-[#065F46]" /> Search Events</span>
+                    <kbd className="px-1.5 py-0.5 rounded bg-[#FAF9F6] border border-[#E4E4E7] font-mono text-[10px]">⌘K</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      onOpenCopilot?.();
+                    }}
+                    className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium text-[#6B6B73] hover:text-[#141413] hover:bg-[#F5F2EB] transition-colors cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 text-[#D97706]" /> AI Event Concierge
+                  </button>
+                </div>
+
+                {isAuthenticated ? (
+                  <div className="pt-3 border-t border-[#E4E4E7] space-y-1">
+                    <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">Workspace</p>
+                    <NavLink to={getRoleDashboardPath(user?.role)} onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                      <LayoutDashboard className="w-4 h-4" /> {user?.role === 'attendee' ? 'My Passes' : 'Workspace Dashboard'}
+                    </NavLink>
+                    <NavLink to="/profile" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                      <UserCircle className="w-4 h-4" /> Profile &amp; Security
+                    </NavLink>
+                  </div>
+                ) : (
+                  <div className="pt-3 border-t border-[#E4E4E7] space-y-1">
+                    <p className="px-2 text-[10px] font-mono uppercase tracking-wider text-[#71717A]">Account &amp; Partners</p>
+                    <NavLink to="/auth" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                      <UserCircle className="w-4 h-4" /> Customer Sign In
+                    </NavLink>
+                    <NavLink to="/partner-program" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                      <Sparkles className="w-4 h-4 text-[#D97706]" /> Partner With Eventra
+                    </NavLink>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-[#E4E4E7] space-y-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      toggleTheme();
+                      setMenuOpen(false);
+                    }}
+                    className="w-full flex items-center justify-between px-3 py-2 rounded-xl text-sm font-medium text-[#6B6B73] hover:text-[#141413] hover:bg-[#F5F2EB] transition-colors cursor-pointer"
+                  >
+                    <span className="flex items-center gap-2">
+                      {isDark ? <Sun className="w-4 h-4 text-[#FBBF24]" /> : <Moon className="w-4 h-4 text-[#065F46]" />}
+                      {isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+                    </span>
+                  </button>
+
+                  {isAuthenticated && (
+                    <button
+                      type="button"
+                      onClick={handleLogout}
+                      className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-semibold text-[#E11D48] hover:bg-[#FFF1F2] transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-4 h-4" /> Sign Out
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       </nav>
-
-      {mobileOpen && (
-        <div className="md:hidden mt-2 bg-white border border-[#E4E4E7] rounded-2xl p-4 space-y-2 max-w-7xl mx-auto">
-          <NavLink to="/" end onClick={() => setMobileOpen(false)} className={navLinkClass}>
-            <Home className="w-4 h-4" /> Home
-          </NavLink>
-          <NavLink to="/explore" onClick={() => setMobileOpen(false)} className={navLinkClass}>
-            <Compass className="w-4 h-4" /> Shows &amp; Events
-          </NavLink>
-          {isAuthenticated ? (
-            <>
-              <NavLink to="/dashboard" onClick={() => setMobileOpen(false)} className={navLinkClass}>
-                <LayoutDashboard className="w-4 h-4" /> {user?.role === 'attendee' ? 'My Passes' : 'Workspace'}
-              </NavLink>
-              <NavLink to="/profile" onClick={() => setMobileOpen(false)} className={navLinkClass}>
-                <UserCircle className="w-4 h-4" /> Profile
-              </NavLink>
-              <button
-                type="button"
-                onClick={handleLogout}
-                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm font-medium text-[#E11D48] hover:bg-[#FFF1F2] transition-colors cursor-pointer"
-              >
-                <LogOut className="w-4 h-4" /> Sign Out
-              </button>
-            </>
-          ) : (
-            <div className="space-y-2 pt-2">
-              <Link to="/partners" onClick={() => setMobileOpen(false)} className="block">
-                <NeonButton variant="glass" className="w-full">Partner Portal</NeonButton>
-              </Link>
-              <Link to="/auth" onClick={() => setMobileOpen(false)} className="block">
-                <NeonButton variant="cyan" className="w-full">Sign In</NeonButton>
-              </Link>
-            </div>
-          )}
-        </div>
-      )}
     </header>
 
     {/* Native Mobile Bottom Quick-Navigation Bar */}
@@ -373,7 +394,7 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
         </NavLink>
         {isAuthenticated ? (
           <>
-            <NavLink to="/dashboard" className={bottomNavClass}>
+            <NavLink to={getRoleDashboardPath(user?.role)} className={bottomNavClass}>
               <LayoutDashboard className="w-5 h-5" />
               <span>{user?.role === 'attendee' ? 'Passes' : 'Studio'}</span>
             </NavLink>

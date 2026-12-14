@@ -1,12 +1,21 @@
-import React, { useEffect, useState, useCallback } from 'react';
-import { QrCode, Clock, MapPin, AlertTriangle, CheckCircle2, Shield, ClipboardList, Search, UserPlus } from 'lucide-react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
+import { QrCode, Clock, MapPin, AlertTriangle, CheckCircle2, Shield, ClipboardList, Search, UserPlus, Banknote, UserCheck } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
 import { GlassCard, NeonButton, StatCard, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { CameraQRScanner } from '../components/events/CameraQRScanner.jsx';
-import { formatINR } from '../utils/format.js';
+import { formatINR, getEventLifecycle } from '../utils/format.js';
+
+const ALL_STAFF_PERMS = [
+  { key: 'on_location_booking', label: 'On-Location Ticket Booking' },
+  { key: 'cash_collection', label: 'Cash Collection' },
+  { key: 'cash_confirmation', label: 'Cash Payment Confirmation' },
+  { key: 'qr_verification', label: 'QR Code Verification' },
+  { key: 'attendance_management', label: 'Attendance Check-In' },
+  { key: 'view_bookings', label: 'View Assigned Bookings' }
+];
 
 export function StaffDashboard() {
   const { user } = useAuth();
@@ -18,9 +27,11 @@ export function StaffDashboard() {
   const [severity, setSeverity] = useState('medium');
   const [loading, setLoading] = useState(true);
 
-  // Manual Counter Desk state
+  // Manual Counter Desk & Cash Payments state
   const [lookupQuery, setLookupQuery] = useState('');
   const [counterTickets, setCounterTickets] = useState([]);
+  const [pendingCashPayments, setPendingCashPayments] = useState([]);
+  const [confirmingCashId, setConfirmingCashId] = useState('');
   const [lookupLoading, setLookupLoading] = useState(false);
   const [issuingCounter, setIssuingCounter] = useState(false);
   const [issuedCounterResult, setIssuedCounterResult] = useState(null);
@@ -33,7 +44,8 @@ export function StaffDashboard() {
     dietaryPreference: 'Veg',
     kitSize: 'L',
     quantity: 1,
-    collectionMode: 'cash_at_counter',
+    collectionMode: 'cash',
+    cashCollected: false,
     counterNotes: '',
     admitNow: true
   });
@@ -41,7 +53,13 @@ export function StaffDashboard() {
   const loadAssignments = useCallback(async () => {
     try {
       const res = await apiRequest('/staff/my-assignments');
-      const list = res.assignments || [];
+      const nowMs = Date.now();
+      const list = (res.assignments || []).filter(
+        (a) =>
+          a.event &&
+          !['completed', 'cancelled'].includes(a.event.status) &&
+          (!a.event.endDate || new Date(a.event.endDate).getTime() > nowMs)
+      );
       setAssignments(list);
       if (list.length && !selectedId) {
         setSelectedId(list[0]._id);
@@ -58,6 +76,42 @@ export function StaffDashboard() {
   }, [loadAssignments]);
 
   const activeAssignment = assignments.find((a) => a._id === selectedId) || assignments[0];
+  const counterLifecycle = useMemo(() => getEventLifecycle(activeAssignment?.event), [activeAssignment?.event]);
+  const activePerms = useMemo(() => activeAssignment?.permissions || [], [activeAssignment]);
+  const hasPerm = useCallback(
+    (perm) => {
+      if (!activeAssignment) return false;
+      if (!activeAssignment.permissions?.length) return true;
+      return activePerms.includes(perm);
+    },
+    [activeAssignment, activePerms]
+  );
+
+  const navItems = useMemo(() => {
+    const items = [];
+    if (!activeAssignment || hasPerm('qr_verification') || hasPerm('attendance_management')) {
+      items.push({ id: 'scanner', label: 'Camera QR Gate Scanner', icon: QrCode });
+    }
+    if (
+      !activeAssignment ||
+      hasPerm('on_location_booking') ||
+      hasPerm('cash_collection') ||
+      hasPerm('cash_confirmation') ||
+      hasPerm('view_bookings')
+    ) {
+      items.push({ id: 'counter', label: 'Counter Desk & Cash', icon: ClipboardList, badge: pendingCashPayments.length || undefined });
+    }
+    items.push({ id: 'shifts', label: 'My Shifts & Incidents', icon: AlertTriangle, badge: assignments.length });
+    items.push({ id: 'profile', label: 'Staff Profile & Permissions', icon: UserCheck });
+    return items;
+  }, [activeAssignment, hasPerm, assignments.length, pendingCashPayments.length]);
+
+  useEffect(() => {
+    if (navItems.length && !navItems.some((item) => item.id === tab)) {
+      setTab(navItems[0].id);
+    }
+  }, [navItems, tab]);
+
   const eventTiers = activeAssignment?.event?.ticketTiers || [];
   const selectedCounterTier = eventTiers.find((t) => String(t._id) === String(counterForm.tierId)) || eventTiers[0];
   const counterSubtotal =
@@ -76,9 +130,23 @@ export function StaffDashboard() {
     }
   }, [eventTiers, counterForm.tierId]);
 
+  const loadPendingCash = useCallback(async () => {
+    if (!activeAssignment?.event?._id) {
+      setPendingCashPayments([]);
+      return;
+    }
+    try {
+      const res = await apiRequest(`/staff/cash-payments?eventId=${activeAssignment.event._id}&status=pending`);
+      setPendingCashPayments(res.payments || []);
+    } catch {
+      setPendingCashPayments([]);
+    }
+  }, [activeAssignment?.event?._id]);
+
   const loadCounterLookup = useCallback(
     async (overrideQ) => {
       if (!activeAssignment?.event?._id) return;
+      if (!hasPerm('view_bookings') && !hasPerm('on_location_booking')) return;
       setLookupLoading(true);
       try {
         const qVal = overrideQ !== undefined ? overrideQ : lookupQuery;
@@ -92,14 +160,15 @@ export function StaffDashboard() {
         setLookupLoading(false);
       }
     },
-    [activeAssignment?.event?._id, lookupQuery, toast]
+    [activeAssignment?.event?._id, lookupQuery, toast, hasPerm]
   );
 
   useEffect(() => {
     if (tab === 'counter' && activeAssignment?.event?._id) {
       loadCounterLookup();
+      loadPendingCash();
     }
-  }, [tab, activeAssignment?.event?._id, loadCounterLookup]);
+  }, [tab, activeAssignment?.event?._id, loadCounterLookup, loadPendingCash]);
 
   const updateDutyStatus = async (status) => {
     if (!activeAssignment) return;
@@ -149,22 +218,46 @@ export function StaffDashboard() {
     }
   };
 
+  const handleConfirmCashPayment = async (paymentId) => {
+    setConfirmingCashId(paymentId);
+    try {
+      const res = await apiRequest(`/staff/cash-payments/${paymentId}/confirm`, {
+        method: 'POST'
+      });
+      toast(`Cash payment ${res.payment?.transactionId || ''} confirmed as Paid! Pass activated.`, 'success');
+      loadPendingCash();
+      loadCounterLookup();
+      loadAssignments();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setConfirmingCashId('');
+    }
+  };
+
   const handleManualCounterIssue = async (e) => {
     e.preventDefault();
     if (!activeAssignment?.event?._id) return;
     setIssuingCounter(true);
     try {
+      const isCash = counterForm.collectionMode === 'cash';
+      const cashConfirmed = isCash ? Boolean(counterForm.cashCollected) : true;
       const res = await apiRequest('/staff/counter-issue', {
         method: 'POST',
         body: {
           eventId: activeAssignment.event._id,
-          ...counterForm
+          ...counterForm,
+          paymentMethod: isCash ? 'cash' : counterForm.collectionMode,
+          cashCollected: cashConfirmed,
+          admitNow: Boolean(counterForm.admitNow && cashConfirmed && hasPerm('attendance_management'))
         }
       });
-      setIssuedCounterResult({ ...res.ticket, billingSummary: res.billingSummary });
+      setIssuedCounterResult({ ...res.ticket, billingSummary: res.billingSummary, cashConfirmed: res.cashConfirmed });
       toast(
-        `Counter pass ${res.ticket.ticketCode} issued (GST Excluded • Routed to Organizer)!`,
-        'success'
+        res.cashConfirmed
+          ? `Counter pass ${res.ticket.ticketCode} issued & Marked Paid!`
+          : `Cash booking ${res.ticket.ticketCode} created as Pending Cash Collection.`,
+        res.cashConfirmed ? 'success' : 'info'
       );
       setCounterForm((prev) => ({
         ...prev,
@@ -172,9 +265,11 @@ export function StaffDashboard() {
         phone: '+91 ',
         email: '',
         organizationOrRole: '',
-        counterNotes: ''
+        counterNotes: '',
+        cashCollected: false
       }));
       loadCounterLookup('');
+      loadPendingCash();
       loadAssignments();
     } catch (err) {
       toast(err.message, 'error');
@@ -192,11 +287,7 @@ export function StaffDashboard() {
       subtitle={user?.organization || 'On-Site Operations'}
       activeTab={tab}
       onTabChange={setTab}
-      navItems={[
-        { id: 'scanner', label: 'Camera QR Gate Scanner', icon: QrCode },
-        { id: 'counter', label: 'Manual Counter Desk', icon: ClipboardList },
-        { id: 'shifts', label: 'My Shifts & Incidents', icon: AlertTriangle, badge: assignments.length }
-      ]}
+      navItems={navItems}
       actions={
         activeAssignment && (
           <div className="flex flex-wrap items-center gap-2">
@@ -298,6 +389,13 @@ export function StaffDashboard() {
                   </p>
                 </div>
 
+                {!counterLifecycle.canRegister && (
+                  <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-700 font-medium">
+                    {counterLifecycle.registrationClosedReason ||
+                      'Ticket bookings closed 6 hours before the scheduled event start time.'}
+                  </div>
+                )}
+
                 <form onSubmit={handleManualCounterIssue} className="space-y-3 text-xs">
                   <div>
                     <label className="font-semibold text-[#18181B] block mb-1">Guest Full Name *</label>
@@ -359,13 +457,13 @@ export function StaffDashboard() {
                   </div>
                   <div className="grid grid-cols-3 gap-2.5">
                     <div>
-                      <label className="font-semibold text-[#18181B] block mb-1">Collection</label>
+                      <label className="font-semibold text-[#18181B] block mb-1">Payment Method</label>
                       <select
                         value={counterForm.collectionMode}
-                        onChange={(e) => setCounterForm({ ...counterForm, collectionMode: e.target.value })}
+                        onChange={(e) => setCounterForm({ ...counterForm, collectionMode: e.target.value, cashCollected: false })}
                         className="glass-input w-full rounded-xl px-2.5 py-2"
                       >
-                        <option value="cash_at_counter">Cash Counter</option>
+                        {hasPerm('cash_collection') && <option value="cash">Cash</option>}
                         <option value="counter_upi">Counter UPI</option>
                         <option value="complimentary_vip">Complimentary VIP</option>
                       </select>
@@ -403,14 +501,36 @@ export function StaffDashboard() {
                     placeholder="Accessibility / Counter notes"
                     className="glass-input w-full rounded-xl px-3.5 py-2"
                   />
+                  {counterForm.collectionMode === 'cash' && (
+                    <div className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] space-y-2">
+                      <label className="flex items-start gap-2 text-xs text-[#92400E] font-semibold cursor-pointer">
+                        <input
+                          type="checkbox"
+                          disabled={!hasPerm('cash_confirmation')}
+                          checked={Boolean(counterForm.cashCollected)}
+                          onChange={(e) => setCounterForm({ ...counterForm, cashCollected: e.target.checked })}
+                          className="w-4 h-4 mt-0.5 accent-[#065F46]"
+                        />
+                        <span>
+                          Cash collected &amp; confirmed as Paid ({formatINR(counterSubtotal)})
+                          <span className="block font-normal text-[11px] text-[#78350F] mt-0.5">
+                            {hasPerm('cash_confirmation')
+                              ? 'Leave unchecked to create a Pending cash booking until physical cash is handed over.'
+                              : 'Your role can record Pending cash bookings; another authorized staff/organiser must confirm cash collected.'}
+                          </span>
+                        </span>
+                      </label>
+                    </div>
+                  )}
                   <label className="flex items-center gap-2 text-xs text-[#18181B] cursor-pointer pt-1">
                     <input
                       type="checkbox"
-                      checked={counterForm.admitNow}
+                      disabled={!hasPerm('attendance_management') || (counterForm.collectionMode === 'cash' && !counterForm.cashCollected)}
+                      checked={Boolean(counterForm.admitNow && hasPerm('attendance_management') && (counterForm.collectionMode !== 'cash' || counterForm.cashCollected))}
                       onChange={(e) => setCounterForm({ ...counterForm, admitNow: e.target.checked })}
                       className="w-4 h-4 accent-[#065F46]"
                     />
-                    Admit delegate &amp; mark Checked-In immediately at counter
+                    Admit delegate &amp; mark Checked-In immediately (Paid bookings only)
                   </label>
                   <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-1 text-[11px]">
                     <div className="flex justify-between text-[#71717A]">
@@ -433,31 +553,93 @@ export function StaffDashboard() {
                       Direct Route: <span className="font-mono text-[#18181B]">{organizerPayoutTarget}</span>
                     </p>
                   </div>
-                  <NeonButton type="submit" variant="emerald" className="w-full" disabled={issuingCounter}>
+                  <NeonButton
+                    type="submit"
+                    variant="emerald"
+                    className="w-full"
+                    disabled={issuingCounter || !counterLifecycle.canRegister}
+                  >
                     <ClipboardList className="w-4 h-4" />
-                    {issuingCounter ? 'Issuing Pass...' : `Issue Counter Pass (${formatINR(counterSubtotal)})`}
+                    {!counterLifecycle.canRegister
+                      ? 'Booking Closed (6h Cutoff)'
+                      : issuingCounter
+                        ? 'Issuing Pass...'
+                        : `Issue Counter Pass (${formatINR(counterSubtotal)})`}
                   </NeonButton>
                 </form>
 
                 {issuedCounterResult && (
-                  <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center gap-3 text-xs">
+                  <div className={`p-3.5 rounded-xl border flex items-center gap-3 text-xs ${
+                    issuedCounterResult.cashConfirmed === false
+                      ? 'bg-[#FFFBEB] border-[#FDE68A]'
+                      : 'bg-[#ECFDF5] border-[#A7F3D0]'
+                  }`}>
                     {issuedCounterResult.qrDataUrl && (
                       <img src={issuedCounterResult.qrDataUrl} alt="Issued QR" className="w-16 h-16 rounded-lg bg-white p-1 border border-[#A7F3D0]" />
                     )}
                     <div className="min-w-0">
-                      <p className="font-bold text-[#065F46]">Pass Issued: {issuedCounterResult.ticketCode}</p>
+                      <p className={`font-bold ${issuedCounterResult.cashConfirmed === false ? 'text-[#92400E]' : 'text-[#065F46]'}`}>
+                        {issuedCounterResult.cashConfirmed === false
+                          ? `Pending Cash Pass: ${issuedCounterResult.ticketCode}`
+                          : `Pass Issued (Paid): ${issuedCounterResult.ticketCode}`}
+                      </p>
                       <p className="text-[#18181B] truncate">{issuedCounterResult.guestDetails?.[0]?.fullName}</p>
                       <p className="font-mono text-[#71717A]">{issuedCounterResult.tierName} • {formatINR(issuedCounterResult.totalPaid)}</p>
                       <p className="text-[10px] text-[#065F46] font-semibold mt-0.5 truncate">
-                        GST ₹0 • Redirected to {issuedCounterResult.billingSummary?.routedTo || organizerPayoutTarget}
+                        {issuedCounterResult.cashConfirmed === false
+                          ? 'Awaiting cash collection confirmation below to unlock QR admission'
+                          : `GST ₹0 • Redirected to ${issuedCounterResult.billingSummary?.routedTo || organizerPayoutTarget}`}
                       </p>
                     </div>
                   </div>
                 )}
               </GlassCard>
 
-              {/* Right: Counter Delegate Lookup & Instant Gate Check-In */}
-              <GlassCard className="lg:col-span-7 p-6 space-y-4">
+              {/* Right: Pending Cash Confirmations & Counter Delegate Lookup */}
+              <div className="lg:col-span-7 space-y-6">
+                {pendingCashPayments.length > 0 && (
+                  <GlassCard className="p-6 space-y-3 border-[#FDE68A]">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <h2 className="text-base font-bold text-[#18181B] font-display flex items-center gap-2">
+                          <Banknote className="w-5 h-5 text-[#B45309]" /> Pending Cash Collections ({pendingCashPayments.length})
+                        </h2>
+                        <p className="text-xs text-[#71717A]">Confirm physical cash handover to mark Paid and activate QR ticket admission.</p>
+                      </div>
+                      <StatusBadge color="amber">Pending Cash</StatusBadge>
+                    </div>
+
+                    <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                      {pendingCashPayments.map((pay) => (
+                        <div key={pay._id} className="p-3 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 text-xs">
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-mono font-bold text-[#92400E]">{pay.ticket?.ticketCode || pay.transactionId}</span>
+                              <span className="font-mono font-bold text-[#18181B]">{formatINR(pay.totalAmount)}</span>
+                            </div>
+                            <p className="font-semibold text-[#18181B]">{pay.payerName}</p>
+                            <p className="text-[11px] text-[#78350F]">{pay.ticket?.tierName} × {pay.quantity}</p>
+                          </div>
+                          {hasPerm('cash_confirmation') ? (
+                            <NeonButton
+                              size="sm"
+                              variant="emerald"
+                              disabled={confirmingCashId === pay._id}
+                              onClick={() => handleConfirmCashPayment(pay._id)}
+                            >
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              {confirmingCashId === pay._id ? 'Confirming...' : 'Confirm Cash Paid'}
+                            </NeonButton>
+                          ) : (
+                            <StatusBadge color="amber">Awaiting Cash Confirmer</StatusBadge>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </GlassCard>
+                )}
+
+              <GlassCard className="p-6 space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
@@ -512,7 +694,7 @@ export function StaffDashboard() {
                             </p>
                           </div>
 
-                          {t.status === 'confirmed' && (
+                          {t.status === 'confirmed' && hasPerm('attendance_management') && (
                             <NeonButton size="sm" variant="emerald" onClick={() => handleCounterCheckIn(t.ticketCode)}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Check In at Counter
                             </NeonButton>
@@ -523,6 +705,7 @@ export function StaffDashboard() {
                   )}
                 </div>
               </GlassCard>
+              </div>
             </div>
           )}
 
@@ -579,6 +762,57 @@ export function StaffDashboard() {
                 )}
               </GlassCard>
             </div>
+          )}
+          {tab === 'profile' && (
+            <GlassCard className="p-6 space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
+                    <UserCheck className="w-5 h-5 text-[#065F46]" /> Ground Staff Profile &amp; Permissions
+                  </h2>
+                  <p className="text-xs text-[#71717A]">Event-specific access permissions granted by {activeAssignment.organizer?.organization || activeAssignment.organizer?.name}.</p>
+                </div>
+                <StatusBadge color="emerald">{activeAssignment.employeeCode}</StatusBadge>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 text-xs">
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+                  <p className="text-[#71717A]">Staff Member</p>
+                  <p className="font-bold text-[#18181B] mt-1">{user?.name}</p>
+                  <p className="font-mono text-[#71717A]">{user?.email}</p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+                  <p className="text-[#71717A]">Assigned Event &amp; Gate</p>
+                  <p className="font-bold text-[#18181B] mt-1">{activeAssignment.event?.title}</p>
+                  <p className="font-mono text-[#065F46]">{activeAssignment.assignedGate} ({activeAssignment.staffRole})</p>
+                </div>
+                <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+                  <p className="text-[#71717A]">Shift Schedule</p>
+                  <p className="font-bold text-[#18181B] mt-1">{activeAssignment.shiftStart} – {activeAssignment.shiftEnd}</p>
+                  <p className="font-mono text-[#71717A] capitalize">Status: {activeAssignment.status?.replace('_', ' ')}</p>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <p className="text-xs font-bold uppercase tracking-wider font-mono text-[#71717A]">Event Permission Matrix</p>
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                  {ALL_STAFF_PERMS.map((p) => {
+                    const allowed = hasPerm(p.key);
+                    return (
+                      <div
+                        key={p.key}
+                        className={`p-3 rounded-xl border flex items-center justify-between gap-2 ${
+                          allowed ? 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]' : 'bg-[#FAF9F6] border-[#E4E4E7] text-[#71717A]'
+                        }`}
+                      >
+                        <span className="font-semibold">{p.label}</span>
+                        <StatusBadge color={allowed ? 'emerald' : 'slate'}>{allowed ? 'Granted' : 'Restricted'}</StatusBadge>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            </GlassCard>
           )}
         </>
       )}

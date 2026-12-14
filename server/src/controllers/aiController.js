@@ -1,6 +1,9 @@
 import { Event } from '../models/Event.js';
 import { Ticket } from '../models/Ticket.js';
 import { User } from '../models/User.js';
+import { VendorTask } from '../models/VendorTask.js';
+import { Payment } from '../models/Payment.js';
+import { StaffAssignment } from '../models/StaffAssignment.js';
 import { ROLES } from '../constants/roles.js';
 import {
   generateEventBlueprint,
@@ -15,7 +18,7 @@ import {
   getAIEngineStatus
 } from '../services/aiService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { isEventLiveNow } from '../utils/eventLifecycle.js';
+import { hasEventBeenPublished, isEventLiveNow, PUBLISHED_EDIT_LOCK_MESSAGE } from '../utils/eventLifecycle.js';
 
 export const aiEngineInfo = asyncHandler(async (_req, res) => {
   res.json({ success: true, ...getAIEngineStatus() });
@@ -136,6 +139,9 @@ export const applyDynamicPricing = asyncHandler(async (req, res) => {
   if (!isOwner && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the organizer or admin can apply pricing updates.');
   }
+  if (hasEventBeenPublished(event)) {
+    throw new ApiError(400, PUBLISHED_EDIT_LOCK_MESSAGE);
+  }
 
   const analysis = analyzeDynamicPricing(event);
   for (const rec of analysis.tierRecommendations) {
@@ -172,8 +178,12 @@ export const networkingMatches = asyncHandler(async (req, res) => {
 
 export const nlSearch = asyncHandler(async (req, res) => {
   const { query = '' } = req.body;
-  const events = await Event.find({ status: { $in: ['published', 'live', 'completed'] }, moderationStatus: 'approved' })
-    .populate('organizer', 'name organization');
+  const now = new Date();
+  const events = await Event.find({
+    status: { $in: ['published', 'live'] },
+    endDate: { $gt: now },
+    moderationStatus: 'approved'
+  }).populate('organizer', 'name organization');
   const results = naturalLanguageSearch({ query, events });
   res.json({ success: true, query, count: results.length, results, engine: getAIEngineStatus().provider });
 });
@@ -183,22 +193,28 @@ export const copilot = asyncHandler(async (req, res) => {
   if (!message) throw new ApiError(400, 'Message is required.');
 
   const role = req.user?.role || 'guest';
+  const now = new Date();
   const [totalEvents, topEvents] = await Promise.all([
-    Event.countDocuments({ status: { $in: ['published', 'live'] } }),
-    Event.find({ status: { $in: ['published', 'live'] } })
+    Event.countDocuments({ status: { $in: ['published', 'live'] }, endDate: { $gt: now }, moderationStatus: 'approved' }),
+    Event.find({ status: { $in: ['published', 'live'] }, endDate: { $gt: now }, moderationStatus: 'approved' })
       .sort({ featured: -1, startDate: 1 })
-      .limit(8)
-      .select('title category mode status startDate endDate venue ticketTiers seatMap.enabled')
+      .limit(10)
+      .select('title category mode status startDate endDate venue ticketTiers seatMap.enabled promoCodes')
   ]);
 
   const formattedEvents = topEvents.map((ev) => ({
     title: ev.title,
     category: ev.category,
-    mode: ev.mode,
     status: ev.status,
-    city: ev.venue?.city,
-    venue: ev.venue?.name,
+    isLiveNow: isEventLiveNow(ev),
+    city: ev.venue?.city || '',
+    venue: ev.venue?.name || '',
     startDate: ev.startDate,
+    endDate: ev.endDate,
+    seatSelectionEnabled: Boolean(ev.seatMap?.enabled),
+    activePromoCodes: (ev.promoCodes || [])
+      .filter((p) => p.active && (!p.expiresAt || new Date(p.expiresAt) > now) && (p.usedCount || 0) < (p.maxUses || 1000))
+      .map((p) => p.code),
     tiers: (ev.ticketTiers || []).map((t) => ({
       name: t.name,
       priceINR: t.price,
@@ -207,12 +223,107 @@ export const copilot = asyncHandler(async (req, res) => {
   }));
 
   const scopedContext = { totalEvents, activeEvents: formattedEvents, scopeRole: role };
+
   if (role === ROLES.ATTENDEE && req.user?._id) {
-    scopedContext.myActiveTickets = await Ticket.countDocuments({ attendee: req.user._id, status: { $ne: 'cancelled' } });
+    const [myTickets, recentPayments] = await Promise.all([
+      Ticket.find({ attendee: req.user._id })
+        .sort({ createdAt: -1 })
+        .limit(8)
+        .populate('event', 'title startDate endDate venue')
+        .select('ticketCode tierName quantity seats totalPaidINR status refundStatus cancelledAt'),
+      Payment.find({ user: req.user._id })
+        .sort({ createdAt: -1 })
+        .limit(6)
+        .select('amountINR status refundStatus failureReason paymentMethod createdAt')
+    ]);
+    scopedContext.myActiveTickets = myTickets.filter((t) => t.status !== 'cancelled').length;
+    scopedContext.myTicketsList = myTickets.map((t) => ({
+      ticketCode: t.ticketCode,
+      eventTitle: t.event?.title,
+      city: t.event?.venue?.city,
+      startDate: t.event?.startDate,
+      tier: t.tierName,
+      quantity: t.quantity,
+      seats: t.seats,
+      paidINR: t.totalPaidINR,
+      status: t.status,
+      refundStatus: t.refundStatus
+    }));
+    scopedContext.myRecentPayments = recentPayments.map((p) => ({
+      amountINR: p.amountINR,
+      status: p.status,
+      refundStatus: p.refundStatus,
+      failureReason: p.failureReason,
+      method: p.paymentMethod
+    }));
   } else if (role === ROLES.ORGANIZER && req.user?._id) {
-    scopedContext.myHostedEvents = await Event.countDocuments({ organizer: req.user._id });
+    const [orgEvents, orgTasks, orgStaffCount] = await Promise.all([
+      Event.find({ organizer: req.user._id })
+        .sort({ startDate: 1 })
+        .limit(10)
+        .select('title category status startDate endDate publishedAt venue ticketTiers promoCodes stats'),
+      VendorTask.find({ organizer: req.user._id })
+        .select('deliverableTitle contractType rfpStatus paymentStatus payoutRequestStatus netPayableAmount'),
+      StaffAssignment.countDocuments({ organizer: req.user._id, status: { $ne: 'revoked' } })
+    ]);
+    scopedContext.myHostedEvents = orgEvents.length;
+    scopedContext.myEventsList = orgEvents.map((ev) => {
+      const cap = (ev.ticketTiers || []).reduce((s, t) => s + (t.capacity || 0), 0);
+      const sold = (ev.ticketTiers || []).reduce((s, t) => s + (t.sold || 0), 0);
+      return {
+        title: ev.title,
+        category: ev.category,
+        status: ev.status,
+        publishedAt: ev.publishedAt,
+        startDate: ev.startDate,
+        sold,
+        capacity: cap,
+        occupancyPct: cap > 0 ? Math.round((sold / cap) * 100) : 0,
+        revenueINR: ev.stats?.grossRevenue || 0,
+        couponsCount: (ev.promoCodes || []).length
+      };
+    });
+    scopedContext.myVendorsSummary = {
+      openRfps: orgTasks.filter((t) => t.contractType === 'rfp_escrow' && t.rfpStatus === 'open_rfp').length,
+      bidsAwaitingAward: orgTasks.filter((t) => t.contractType === 'rfp_escrow' && t.rfpStatus === 'bid_submitted').length,
+      awaitingPayoutRelease: orgTasks.filter((t) => t.paymentStatus !== 'settled' && (t.rfpStatus === 'delivered' || t.payoutRequestStatus === 'requested')).length,
+      pendingWorkOrders: orgTasks.filter((t) => t.contractType === 'service_payout' && t.paymentStatus !== 'settled').length
+    };
+    scopedContext.myActiveStaffCount = orgStaffCount;
+  } else if (role === ROLES.VENDOR && req.user?._id) {
+    const [myContracts, openRfpCount] = await Promise.all([
+      VendorTask.find({ vendor: req.user._id })
+        .populate('event', 'title startDate')
+        .select('deliverableTitle contractType rfpStatus paymentStatus vendorAcceptanceStatus payoutRequestStatus netPayableAmount sponsorshipValue event'),
+      VendorTask.countDocuments({ contractType: 'rfp_escrow', rfpStatus: 'open_rfp' })
+    ]);
+    scopedContext.myContractsSummary = {
+      openMarketRfps: openRfpCount,
+      assignedPendingAcceptance: myContracts.filter((t) => t.vendorAcceptanceStatus === 'pending').length,
+      inProgressOrEscrow: myContracts.filter((t) => t.rfpStatus === 'escrow_funded' || (t.contractType === 'service_payout' && t.paymentStatus !== 'settled')).length,
+      payoutRequestedOrDelivered: myContracts.filter((t) => t.rfpStatus === 'delivered' || t.payoutRequestStatus === 'requested').length,
+      clearedPayoutTotalINR: myContracts
+        .filter((t) => t.paymentStatus === 'settled' || t.rfpStatus === 'released')
+        .reduce((s, t) => s + (t.clearedPayoutAmount || t.netPayableAmount || t.sponsorshipValue || 0), 0)
+    };
+  } else if (role === ROLES.STAFF && req.user?._id) {
+    const myShifts = await StaffAssignment.find({ staffUser: req.user._id, status: { $ne: 'revoked' } })
+      .populate('event', 'title startDate status venue')
+      .select('assignedGate staffRole permissions status event');
+    scopedContext.myStaffAssignments = myShifts.map((a) => ({
+      eventTitle: a.event?.title,
+      gate: a.assignedGate,
+      role: a.staffRole,
+      permissions: a.permissions,
+      status: a.status
+    }));
   } else if (role === ROLES.SUPER_ADMIN) {
-    scopedContext.totalTicketsIssuedPlatform = await Ticket.countDocuments({ status: { $ne: 'cancelled' } });
+    const [totalTickets, pendingPartners] = await Promise.all([
+      Ticket.countDocuments({ status: { $ne: 'cancelled' } }),
+      User.countDocuments({ role: { $in: [ROLES.ORGANIZER, ROLES.VENDOR] }, verificationStatus: 'pending' })
+    ]);
+    scopedContext.totalTicketsIssuedPlatform = totalTickets;
+    scopedContext.pendingPartnerKyc = pendingPartners;
   }
 
   const result = await copilotChat({
@@ -228,6 +339,9 @@ export const copilot = asyncHandler(async (req, res) => {
 export const suggestPollForEvent = asyncHandler(async (req, res) => {
   const event = await Event.findById(req.params.eventId);
   if (!event) throw new ApiError(404, 'Event not found.');
+  if (String(event.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
+    throw new ApiError(403, 'You can only generate poll suggestions for your own events.');
+  }
   if (!isEventLiveNow(event)) {
     throw new ApiError(400, 'AI poll suggestions are only available while the event is actively live (between start and end time).');
   }

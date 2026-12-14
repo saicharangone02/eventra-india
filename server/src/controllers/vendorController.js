@@ -11,6 +11,11 @@ import { generateSowContractClauses } from '../services/aiService.js';
 import { ROLES } from '../constants/roles.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
 import { getEffectivePartnerPrivileges } from '../utils/partnerPlans.js';
+import { assertOrganizerOwnsEvent } from '../utils/organizerIsolation.js';
+import {
+  assertProposalWindowOpen,
+  validateAndResolveProposalWindow
+} from '../utils/proposalWindow.js';
 
 function formatINRSimple(n) {
   return `₹${(Number(n) || 0).toLocaleString('en-IN')}`;
@@ -24,6 +29,10 @@ export const getVendorTasks = asyncHandler(async (req, res) => {
     filter.organizer = req.user._id;
   }
   if (req.query.eventId) {
+    if (req.user.role === ROLES.ORGANIZER) {
+      const ev = await Event.findById(req.query.eventId).populate('organizer', 'organization organizerId');
+      assertOrganizerOwnsEvent(req.user, ev, 'view vendor contracts');
+    }
     filter.event = req.query.eventId;
   }
 
@@ -58,13 +67,8 @@ export const createVendorTask = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'eventId and deliverableTitle are required.');
   }
 
-  const event = await Event.findById(eventId);
-  if (!event) throw new ApiError(404, 'Event not found.');
-
-  const isOwner = String(event.organizer) === String(req.user._id);
-  if (!isOwner && req.user.role !== ROLES.SUPER_ADMIN) {
-    throw new ApiError(403, 'Only the event organizer or admin can assign vendor contracts.');
-  }
+  const event = await Event.findById(eventId).populate('organizer', 'organization organizerId');
+  assertOrganizerOwnsEvent(req.user, event, 'assign vendor contracts');
 
   let targetVendor = null;
   if (vendorId) {
@@ -95,7 +99,7 @@ export const createVendorTask = asyncHandler(async (req, res) => {
   const task = await VendorTask.create({
     event: event._id,
     vendor: targetVendor._id,
-    organizer: req.user._id,
+    organizer: event.organizer?._id || event.organizer || req.user._id,
     companyName: companyName || targetVendor.organization || targetVendor.name,
     contractType,
     shopCategory,
@@ -223,6 +227,7 @@ export const settleVendorPayout = asyncHandler(async (req, res) => {
   if (!isOrganizer && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the organizer or admin can release vendor payouts.');
   }
+  if (task.event) assertOrganizerOwnsEvent(req.user, task.event, 'release vendor payouts');
   if (task.contractType !== 'service_payout') {
     throw new ApiError(400, 'Exhibitor booth invoices are paid by the vendor via Razorpay Checkout.');
   }
@@ -281,27 +286,53 @@ export const listRfps = asyncHandler(async (req, res) => {
       { 'proposals.vendor': req.user._id }
     ];
   }
+  if (req.query.eventId) {
+    if (req.user.role === ROLES.ORGANIZER) {
+      const ev = await Event.findById(req.query.eventId).populate('organizer', 'organization organizerId');
+      assertOrganizerOwnsEvent(req.user, ev, 'view RFPs');
+    }
+    filter.event = req.query.eventId;
+  }
 
   const rfps = await VendorTask.find(filter)
-    .populate('event', 'title startDate venue mode coverImage')
+    .populate('event', 'title startDate endDate status venue mode coverImage')
     .populate('vendor', 'name email organization')
     .populate('organizer', 'name email organization')
     .sort({ createdAt: -1 });
 
-  res.json({ success: true, rfps });
+  const nowMs = Date.now();
+  const activeEventRfps = rfps.filter(
+    (r) =>
+      r.event &&
+      r.event.status !== 'completed' &&
+      (!r.event.endDate || new Date(r.event.endDate).getTime() > nowMs)
+  );
+
+  res.json({ success: true, rfps: activeEventRfps });
 });
 
 export const createRfp = asyncHandler(async (req, res) => {
-  const { eventId, deliverableTitle, shopCategory = 'Stage & AV Production', deliverableNotes = '', budgetEstimate = 150000, dueDate } = req.body;
+  const {
+    eventId,
+    deliverableTitle,
+    shopCategory = 'Stage & AV Production',
+    deliverableNotes = '',
+    budgetEstimate = 150000,
+    dueDate,
+    proposalOpensAt,
+    proposalDeadline
+  } = req.body;
   if (!eventId || !deliverableTitle) {
     throw new ApiError(400, 'Event and RFP title are required.');
   }
 
-  const event = await Event.findById(eventId);
-  if (!event) throw new ApiError(404, 'Event not found.');
-  if (String(event.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
-    throw new ApiError(403, 'Only the event organizer can post RFPs.');
-  }
+  const event = await Event.findById(eventId).populate('organizer', 'organization organizerId');
+  assertOrganizerOwnsEvent(req.user, event, 'post vendor RFPs');
+
+  const resolvedWindow = validateAndResolveProposalWindow(
+    { proposalOpensAt, proposalDeadline, event },
+    ApiError
+  );
 
   const budget = Math.max(1000, Number(budgetEstimate) || 150000);
   const { clauses } = await generateSowContractClauses({
@@ -312,9 +343,11 @@ export const createRfp = asyncHandler(async (req, res) => {
     eventTitle: event.title
   });
 
+  const windowSummary = `${resolvedWindow.proposalOpensAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${resolvedWindow.proposalDeadline.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST`;
+
   const rfp = await VendorTask.create({
     event: event._id,
-    organizer: req.user._id,
+    organizer: event.organizer?._id || event.organizer || req.user._id,
     companyName: 'Open RFP — Accepting Vendor Bids',
     contractType: 'rfp_escrow',
     rfpStatus: 'open_rfp',
@@ -324,6 +357,8 @@ export const createRfp = asyncHandler(async (req, res) => {
     deliverableTitle: deliverableTitle.trim(),
     deliverableNotes,
     dueDate,
+    proposalOpensAt: resolvedWindow.proposalOpensAt,
+    proposalDeadline: resolvedWindow.proposalDeadline,
     stallRent: 0,
     setupCost: 0,
     sponsorshipValue: budget,
@@ -337,43 +372,67 @@ export const createRfp = asyncHandler(async (req, res) => {
         sender: req.user._id,
         senderName: req.user.organization || req.user.name,
         senderRole: req.user.role,
-        text: `Published Vendor RFP "${deliverableTitle.trim()}" with estimated budget ${formatINRSimple(budget)}. Vendors can ask pre-bid scope questions here.`
+        text: `Published Vendor RFP "${deliverableTitle.trim()}" (Budget ${formatINRSimple(budget)}). Dedicated proposal window: ${windowSummary}. Vendors can submit and Organiser can accept proposals strictly inside this window.`
       }
     ]
   });
 
   const populated = await VendorTask.findById(rfp._id)
-    .populate('event', 'title startDate venue coverImage')
+    .populate('event', 'title startDate endDate status venue coverImage')
     .populate('organizer', 'name email organization');
 
   res.status(201).json({ success: true, rfp: populated });
 });
 
+export const updateRfpProposalWindow = asyncHandler(async (req, res) => {
+  const { proposalOpensAt, proposalDeadline } = req.body || {};
+  if (!proposalOpensAt && !proposalDeadline) {
+    throw new ApiError(400, 'Please provide proposalOpensAt and/or proposalDeadline.');
+  }
+
+  const rfp = await VendorTask.findById(req.params.id).populate('event', 'title startDate endDate status organizer');
+  if (!rfp || rfp.contractType !== 'rfp_escrow') throw new ApiError(404, 'RFP contract not found.');
+  if (String(rfp.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
+    throw new ApiError(403, 'Only the event organizer can configure the RFP proposal window.');
+  }
+  if (rfp.event) assertOrganizerOwnsEvent(req.user, rfp.event, 'configure RFP proposal window');
+  if (!['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus)) {
+    throw new ApiError(400, 'Cannot modify proposal window after escrow is funded.');
+  }
+
+  const resolvedWindow = validateAndResolveProposalWindow(
+    {
+      proposalOpensAt: proposalOpensAt || rfp.proposalOpensAt,
+      proposalDeadline: proposalDeadline || rfp.proposalDeadline,
+      event: rfp.event
+    },
+    ApiError
+  );
+
+  rfp.proposalOpensAt = resolvedWindow.proposalOpensAt;
+  rfp.proposalDeadline = resolvedWindow.proposalDeadline;
+  rfp.messages.push({
+    sender: req.user._id,
+    senderName: req.user.organization || req.user.name,
+    senderRole: req.user.role,
+    text: `Updated dedicated proposal window: ${resolvedWindow.proposalOpensAt.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} to ${resolvedWindow.proposalDeadline.toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} IST.`
+  });
+  await rfp.save();
+
+  const io = req.app.get('io');
+  io?.to(`vendorTask:${rfp._id}`).emit('vendor:updated', rfp);
+
+  res.json({ success: true, rfp });
+});
+
 export const bidOnRfp = asyncHandler(async (req, res) => {
   const { bidAmount, proposalNotes = '', proposedDays = 7, customClauses } = req.body;
-  const rfp = await VendorTask.findById(req.params.id).populate('event', 'title');
+  const rfp = await VendorTask.findById(req.params.id).populate('event', 'title startDate endDate status');
   if (!rfp || rfp.contractType !== 'rfp_escrow') throw new ApiError(404, 'RFP not found.');
   if (!['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus)) {
     throw new ApiError(400, 'This RFP has already been awarded and funded.');
   }
-
-  if (req.user.role === ROLES.VENDOR) {
-    const config = await getSingletonConfig();
-    const privileges = getEffectivePartnerPrivileges(req.user, config);
-    const activeBidsCount = await VendorTask.countDocuments({
-      status: { $ne: 'approved' },
-      $or: [{ vendor: req.user._id }, { 'proposals.vendor': req.user._id }]
-    });
-    const alreadyInThisRfp =
-      String(rfp.vendor || '') === String(req.user._id) ||
-      (rfp.proposals || []).some((p) => String(p.vendor) === String(req.user._id));
-    if (!alreadyInThisRfp && activeBidsCount >= privileges.maxEvents) {
-      throw new ApiError(
-        403,
-        `Your ${privileges.planName} package allows up to ${privileges.maxEvents} concurrent RFP bids/contracts. Upgrade your vendor package to bid on more events.`
-      );
-    }
-  }
+  assertProposalWindowOpen(rfp, 'submit proposals', ApiError);
 
   const quote = Math.max(1000, Number(bidAmount) || rfp.sponsorshipValue);
   const days = Math.max(1, Math.min(180, Number(proposedDays) || 7));
@@ -437,14 +496,16 @@ export const bidOnRfp = asyncHandler(async (req, res) => {
 
 export const awardRfpProposal = asyncHandler(async (req, res) => {
   const { proposalId } = req.body;
-  const rfp = await VendorTask.findById(req.params.id).populate('event', 'title');
+  const rfp = await VendorTask.findById(req.params.id).populate('event', 'title organizer startDate endDate status');
   if (!rfp || rfp.contractType !== 'rfp_escrow') throw new ApiError(404, 'RFP contract not found.');
   if (String(rfp.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the event organizer can award RFP proposals.');
   }
+  if (rfp.event) assertOrganizerOwnsEvent(req.user, rfp.event, 'award RFP proposals');
   if (!['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus)) {
     throw new ApiError(400, 'Cannot change awarded vendor after funding escrow.');
   }
+  assertProposalWindowOpen(rfp, 'accept or award proposals', ApiError);
   const selected = (rfp.proposals || []).id(proposalId);
   if (!selected) throw new ApiError(404, 'Selected vendor proposal not found.');
 
@@ -477,12 +538,13 @@ export const awardRfpProposal = asyncHandler(async (req, res) => {
 
 export const fundRfpEscrow = asyncHandler(async (req, res) => {
   const rfp = await VendorTask.findById(req.params.id)
-    .populate('event', 'title')
+    .populate('event', 'title organizer')
     .populate('vendor', 'name email organization');
   if (!rfp || rfp.contractType !== 'rfp_escrow') throw new ApiError(404, 'RFP contract not found.');
   if (String(rfp.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the organizer can fund escrow.');
   }
+  if (rfp.event) assertOrganizerOwnsEvent(req.user, rfp.event, 'fund RFP escrow');
   if (!['bid_submitted', 'open_rfp'].includes(rfp.rfpStatus) || !rfp.vendor) {
     throw new ApiError(400, 'A vendor bid must be submitted before funding escrow.');
   }
@@ -539,11 +601,14 @@ export const requestRfpRevision = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Please enter specific revision feedback for the vendor.');
   }
 
-  const rfp = await VendorTask.findById(req.params.id).populate('vendor', 'name email organization');
+  const rfp = await VendorTask.findById(req.params.id)
+    .populate('event', 'title organizer')
+    .populate('vendor', 'name email organization');
   if (!rfp) throw new ApiError(404, 'RFP contract not found.');
   if (String(rfp.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the event organizer can request deliverable revisions.');
   }
+  if (rfp.event) assertOrganizerOwnsEvent(req.user, rfp.event, 'request deliverable revisions');
   if (rfp.rfpStatus !== 'delivered') {
     throw new ApiError(400, 'Revisions can only be requested after a vendor submits deliverables.');
   }
@@ -578,12 +643,13 @@ export const requestRfpRevision = asyncHandler(async (req, res) => {
 
 export const releaseRfpEscrow = asyncHandler(async (req, res) => {
   const rfp = await VendorTask.findById(req.params.id)
-    .populate('event', 'title')
+    .populate('event', 'title organizer')
     .populate('vendor', 'name email organization');
   if (!rfp) throw new ApiError(404, 'RFP contract not found.');
   if (String(rfp.organizer) !== String(req.user._id) && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the organizer or admin can release escrow.');
   }
+  if (rfp.event) assertOrganizerOwnsEvent(req.user, rfp.event, 'release RFP escrow');
   if (!['delivered', 'escrow_funded', 'revision_requested'].includes(rfp.rfpStatus)) {
     throw new ApiError(400, 'Escrow is not funded or already released.');
   }
@@ -635,7 +701,7 @@ export const releaseRfpEscrow = asyncHandler(async (req, res) => {
 export const sendAttendeeManifestToVendor = asyncHandler(async (req, res) => {
   const { arrangementNotes = '' } = req.body || {};
   const task = await VendorTask.findById(req.params.id)
-    .populate('event', 'title startDate venue')
+    .populate('event', 'title startDate venue organizer')
     .populate('vendor', 'name email organization');
   if (!task) throw new ApiError(404, 'Vendor contract not found.');
 
@@ -643,6 +709,7 @@ export const sendAttendeeManifestToVendor = asyncHandler(async (req, res) => {
   if (!isOrganizer && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'Only the event organizer can dispatch attendee rosters to vendors.');
   }
+  if (task.event) assertOrganizerOwnsEvent(req.user, task.event, 'dispatch attendee rosters');
 
   const tickets = await Ticket.find({ event: task.event._id, status: { $ne: 'cancelled' } })
     .populate('attendee', 'name email phone organization');

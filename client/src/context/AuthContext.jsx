@@ -3,6 +3,32 @@ import { apiRequest, getStoredTokens, setStoredTokens, clearStoredTokens } from 
 
 const AuthContext = createContext(null);
 
+const PORTAL_LOGIN_ENDPOINTS = {
+  user: '/auth/login/user',
+  attendee: '/auth/login/user',
+  organizer: '/auth/login/organizer',
+  vendor: '/auth/login/vendor',
+  staff: '/auth/login/staff',
+  admin: '/auth/login/admin',
+  super_admin: '/auth/login/admin'
+};
+
+export function getRoleDashboardPath(role) {
+  if (role === 'organizer') return '/organizer/dashboard';
+  if (role === 'vendor') return '/vendor/dashboard';
+  if (role === 'staff') return '/staff/dashboard';
+  if (role === 'super_admin') return '/admin/dashboard';
+  return '/dashboard';
+}
+
+export function getRoleLoginPath(role) {
+  if (role === 'organizer') return '/organizer/login';
+  if (role === 'vendor') return '/vendor/login';
+  if (role === 'staff') return '/staff-portal/login';
+  if (role === 'super_admin') return '/system-control/login';
+  return '/auth';
+}
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [permissions, setPermissions] = useState([]);
@@ -31,8 +57,9 @@ export function AuthProvider({ children }) {
     loadMe();
   }, [loadMe]);
 
-  const login = async (email, password) => {
-    const data = await apiRequest('/auth/login', {
+  const login = async (email, password, portal = 'user') => {
+    const endpoint = PORTAL_LOGIN_ENDPOINTS[portal] || '/auth/login/user';
+    const data = await apiRequest(endpoint, {
       method: 'POST',
       body: { email, password }
     });

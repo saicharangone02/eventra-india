@@ -1,3 +1,4 @@
+import mongoose from 'mongoose';
 import crypto from 'crypto';
 import { Event } from '../models/Event.js';
 import { Ticket } from '../models/Ticket.js';
@@ -17,7 +18,7 @@ import {
   calculatePlanUpgradeQuote,
   getEffectivePartnerPrivileges
 } from '../utils/partnerPlans.js';
-import { validatePromoCodeForUser } from '../utils/promoHelper.js';
+import { validatePromoCodeForUser, redeemEventCouponAtomic } from '../utils/promoHelper.js';
 import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
 
 function createTransactionId() {
@@ -119,15 +120,17 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
   const config = await getSingletonConfig();
   const activeTreasuryUpi = config.treasuryUpiId || env.merchantUpiId;
 
-  // Path A0: Organizer or Vendor Membership Plan Purchase (collected directly into Admin Treasury)
+  // Path A0: Organizer Membership Plan Purchase (collected directly into Admin Treasury; Vendors pay ₹0 subscriptions)
   if (planKey) {
-    if (req.user.role !== 'organizer' && req.user.role !== 'vendor' && req.user.role !== 'super_admin') {
-      throw new ApiError(403, 'Membership plans are only available for Organizers and Vendors.');
+    if (req.user.role === 'vendor') {
+      throw new ApiError(403, 'Vendor accounts operate with ₹0 subscription fees. Platform commission is managed by Super Admin.');
     }
-    const isOrgPlan = req.user.role === 'organizer' || (config.organizerPlans || []).some((p) => p.key === planKey);
-    const planList = isOrgPlan ? (config.organizerPlans || []) : (config.vendorPlans || []);
+    if (req.user.role !== 'organizer' && req.user.role !== 'super_admin') {
+      throw new ApiError(403, 'Membership plans are only available for Organizers.');
+    }
+    const planList = config.organizerPlans || [];
     const selectedPlan = planList.find((p) => p.key === planKey);
-    if (!selectedPlan) throw new ApiError(404, 'Selected subscription plan not found.');
+    if (!selectedPlan) throw new ApiError(404, 'Selected organizer subscription plan not found.');
 
     const quote = calculatePlanUpgradeQuote({ user: req.user, targetPlan: selectedPlan, config });
     const subtotal = quote.remainingSubtotal;
@@ -149,7 +152,7 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
       transactionId: txnId,
       gatewayOrderId: orderId,
       gatewayProvider: rzpOrder ? 'razorpay' : 'eventra_gateway',
-      paymentType: isOrgPlan ? 'organizer_plan' : 'vendor_plan',
+      paymentType: 'organizer_plan',
       user: req.user._id,
       tierName: tierLabel,
       promoCode: selectedPlan.key,
@@ -308,10 +311,8 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
       throw new ApiError(400, 'A vendor must be assigned or have submitted a bid before funding escrow.');
     }
 
-    const vendorUser = rfp.vendor ? await User.findById(rfp.vendor) : null;
-    const vendorPrivs = vendorUser ? getEffectivePartnerPrivileges(vendorUser, config) : null;
     const totalAmount = Math.max(1000, Number(rfp.escrowAmount || rfp.sponsorshipValue) || 0);
-    const cutPct = vendorPrivs ? vendorPrivs.commissionPercent : (config.vendorFacilitationFeePercent ?? 4);
+    const cutPct = Number(config.vendorFacilitationFeePercent ?? 4);
     const platformCommission = Math.round(totalAmount * (cutPct / 100));
     const netToVendor = Math.max(0, totalAmount - platformCommission);
     const amountPaise = totalAmount * 100;
@@ -476,6 +477,10 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
     }
 
     const totalAmount = Math.max(100, Number(task.netPayableAmount || task.sponsorshipValue) || 0);
+    const baseCommissionable = Math.max(0, Number(task.sponsorshipValue || totalAmount));
+    const cutPct = Number(config.vendorFacilitationFeePercent ?? 4);
+    const platformCommission = Math.round(baseCommissionable * (cutPct / 100));
+    const netToVendor = Math.max(0, totalAmount - platformCommission);
     const amountPaise = Math.round(totalAmount * 100);
     const txnId = createTransactionId();
     const rzpOrder = await tryCreateRazorpayOrder(amountPaise, txnId);
@@ -496,8 +501,8 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
       subtotal: task.sponsorshipValue || totalAmount,
       discountAmount: 0,
       platformFee: 0,
-      platformCommission: 0,
-      organizerNetShare: totalAmount,
+      platformCommission,
+      organizerNetShare: netToVendor,
       taxAmount: task.gstAmount || 0,
       totalAmount,
       collectedInto: 'ADMIN_TREASURY',
@@ -656,19 +661,19 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
     );
   }
 
-  let discountPercent = 0;
+  let discountAmount = 0;
   let appliedPromo = '';
   if (promoCode && String(promoCode).trim()) {
     const validatedPromo = await validatePromoCodeForUser({
       event,
       code: promoCode,
-      userId: req.user._id
+      userId: req.user._id,
+      subtotal
     });
-    discountPercent = validatedPromo.discountPercent;
+    discountAmount = validatedPromo.calculatedDiscount;
     appliedPromo = validatedPromo.cleanCode;
   }
 
-  const discountAmount = Math.round((subtotal * discountPercent) / 100);
   const netSubtotal = Math.max(0, subtotal - discountAmount);
   const convRate = (config.ticketConvenienceFeePercent ?? 3) / 100;
   const gstRate = (config.gstRatePercent ?? 18) / 100;
@@ -854,6 +859,15 @@ export const verifyPaymentOrder = asyncHandler(async (req, res) => {
   if (payment.paymentStatus === 'succeeded') {
     const existingTicket = payment.ticket ? await Ticket.findById(payment.ticket).populate('event') : null;
     return res.json({ success: true, payment, ticket: existingTicket });
+  }
+
+  if (payment.paymentType === 'ticket_booking' && payment.event) {
+    try {
+      assertEventOpenForRegistration(payment.event, ApiError);
+    } catch (cutoffErr) {
+      await releaseHeldInventory(payment).catch(() => {});
+      throw cutoffErr;
+    }
   }
 
   // Cryptographic Signature Verification
@@ -1188,13 +1202,13 @@ export const verifyPaymentOrder = asyncHandler(async (req, res) => {
   await payment.save();
 
   if (payment.promoCode) {
-    await Event.updateOne(
-      { _id: event._id, 'promoCodes.code': payment.promoCode },
-      {
-        $inc: { 'promoCodes.$.usedCount': 1 },
-        $addToSet: { 'promoCodes.$.usedBy': req.user._id }
-      }
-    );
+    await redeemEventCouponAtomic({
+      eventId: event._id,
+      code: payment.promoCode,
+      userId: req.user._id,
+      paymentId: payment._id,
+      discountAmount: payment.discountAmount || 0
+    });
   }
 
   sendTicketConfirmationEmail({
@@ -1368,7 +1382,10 @@ export const adminGetAllPayments = asyncHandler(async (req, res) => {
   ]);
 
   const inboundSucceeded = allPayments.filter(
-    (p) => p.paymentStatus === 'succeeded' && p.paymentType !== 'vendor_payout' && p.paymentType !== 'organizer_payout'
+    (p) =>
+      ['succeeded', 'paid'].includes(p.paymentStatus) &&
+      p.paymentType !== 'vendor_payout' &&
+      p.paymentType !== 'organizer_payout'
   );
   const treasuryInboundSucceeded = inboundSucceeded.filter(
     (p) => p.collectedInto !== 'ORGANIZER_DIRECT_ACCOUNT' && p.settlementStatus !== 'direct_to_organizer'
@@ -1612,13 +1629,13 @@ export const getOrganizerTreasury = asyncHandler(async (req, res) => {
   const [inbound, payouts] = await Promise.all([
     Payment.find({
       event: { $in: eventIds },
-      paymentStatus: 'succeeded',
+      paymentStatus: { $in: ['succeeded', 'paid'] },
       paymentType: { $in: ['ticket_booking', 'vendor_sponsorship'] }
     }).populate('event', 'title'),
     Payment.find({
       user: req.user._id,
       paymentType: { $in: ['organizer_payout', 'organizer_plan'] },
-      paymentStatus: 'succeeded'
+      paymentStatus: { $in: ['succeeded', 'paid'] }
     }).sort({ createdAt: -1 })
   ]);
 
@@ -1662,13 +1679,177 @@ export const getOrganizerTreasury = asyncHandler(async (req, res) => {
   });
 });
 
+export const getOrganizerCollectionReport = asyncHandler(async (req, res) => {
+  const { eventId, method = 'all', status = 'all', staffId = '', from = '', to = '' } = req.query;
+  const isAdmin = req.user.role === 'super_admin';
+
+  const ownedEvents = await Event.find(isAdmin ? {} : { organizer: req.user._id }).select('_id title startDate');
+  const ownedEventMap = new Map(ownedEvents.map((e) => [String(e._id), e]));
+
+  let targetEventIds = ownedEvents.map((e) => e._id);
+  if (eventId && eventId !== 'all') {
+    if (!mongoose.Types.ObjectId.isValid(eventId)) {
+      throw new ApiError(400, 'Invalid eventId filter.');
+    }
+    if (!isAdmin && !ownedEventMap.has(String(eventId))) {
+      throw new ApiError(403, 'Access denied: you can only inspect payment reports for your own events.');
+    }
+    targetEventIds = [eventId];
+  }
+
+  const query = {
+    event: { $in: targetEventIds },
+    paymentType: 'ticket_booking'
+  };
+
+  if (method === 'cash') {
+    query.paymentMethod = { $in: ['cash', 'cash_counter'] };
+  } else if (method === 'online') {
+    query.paymentMethod = { $nin: ['cash', 'cash_counter'] };
+  }
+
+  if (status === 'paid') {
+    query.paymentStatus = { $in: ['paid', 'succeeded'] };
+  } else if (status === 'pending') {
+    query.paymentStatus = 'pending';
+  } else if (status === 'failed') {
+    query.paymentStatus = { $in: ['failed', 'refunded'] };
+  }
+
+  if (staffId && staffId !== 'all') {
+    if (!mongoose.Types.ObjectId.isValid(staffId)) {
+      throw new ApiError(400, 'Invalid staffId filter.');
+    }
+    query.staffMember = staffId;
+  }
+
+  if (from || to) {
+    query.createdAt = {};
+    if (from) {
+      const fromDate = new Date(from);
+      if (!Number.isNaN(fromDate.getTime())) query.createdAt.$gte = fromDate;
+    }
+    if (to) {
+      const toDate = new Date(to);
+      if (!Number.isNaN(toDate.getTime())) {
+        toDate.setHours(23, 59, 59, 999);
+        query.createdAt.$lte = toDate;
+      }
+    }
+    if (!Object.keys(query.createdAt).length) delete query.createdAt;
+  }
+
+  const payments = await Payment.find(query)
+    .populate('event', 'title startDate')
+    .populate('staffMember', 'name email')
+    .populate('cashConfirmedBy', 'name email')
+    .populate('ticket', 'ticketCode status quantity')
+    .sort({ createdAt: -1 })
+    .limit(500);
+
+  let confirmedCashCollected = 0;
+  let pendingCashAmount = 0;
+  let onlineCollected = 0;
+  let failedOrRefundedAmount = 0;
+  let confirmedCashCount = 0;
+  let pendingCashCount = 0;
+  let onlineCount = 0;
+
+  const eventBreakdownMap = new Map();
+  const staffBreakdownMap = new Map();
+
+  for (const p of payments) {
+    const isCash = ['cash', 'cash_counter'].includes(p.paymentMethod);
+    const isConfirmedPaid = ['paid', 'succeeded'].includes(p.paymentStatus);
+    const isPending = p.paymentStatus === 'pending';
+    const amt = Number(p.totalAmount || 0);
+
+    const evId = String(p.event?._id || p.event || '');
+    if (evId && !eventBreakdownMap.has(evId)) {
+      eventBreakdownMap.set(evId, {
+        eventId: evId,
+        eventTitle: p.event?.title || ownedEventMap.get(evId)?.title || 'Event',
+        confirmedCash: 0,
+        pendingCash: 0,
+        onlineCollected: 0,
+        totalCollected: 0,
+        transactions: 0
+      });
+    }
+    const evRow = evId ? eventBreakdownMap.get(evId) : null;
+    if (evRow) evRow.transactions += 1;
+
+    if (isCash) {
+      const staffKey = p.staffMember?._id ? String(p.staffMember._id) : 'organizer_counter';
+      if (!staffBreakdownMap.has(staffKey)) {
+        staffBreakdownMap.set(staffKey, {
+          staffId: staffKey,
+          staffName: p.staffMember?.name || 'Organiser / Direct Counter',
+          staffEmail: p.staffMember?.email || '',
+          confirmedCash: 0,
+          pendingCash: 0,
+          confirmedCount: 0,
+          pendingCount: 0
+        });
+      }
+      const stRow = staffBreakdownMap.get(staffKey);
+
+      if (isConfirmedPaid) {
+        confirmedCashCollected += amt;
+        confirmedCashCount += 1;
+        if (evRow) {
+          evRow.confirmedCash += amt;
+          evRow.totalCollected += amt;
+        }
+        stRow.confirmedCash += amt;
+        stRow.confirmedCount += 1;
+      } else if (isPending) {
+        pendingCashAmount += amt;
+        pendingCashCount += 1;
+        if (evRow) evRow.pendingCash += amt;
+        stRow.pendingCash += amt;
+        stRow.pendingCount += 1;
+      } else {
+        failedOrRefundedAmount += amt;
+      }
+    } else if (isConfirmedPaid) {
+      onlineCollected += amt;
+      onlineCount += 1;
+      if (evRow) {
+        evRow.onlineCollected += amt;
+        evRow.totalCollected += amt;
+      }
+    } else if (!isPending) {
+      failedOrRefundedAmount += amt;
+    }
+  }
+
+  res.json({
+    success: true,
+    summary: {
+      confirmedCashCollected,
+      pendingCashAmount,
+      onlineCollected,
+      totalCollectedRevenue: confirmedCashCollected + onlineCollected,
+      failedOrRefundedAmount,
+      confirmedCashCount,
+      pendingCashCount,
+      onlineCount,
+      totalTransactions: payments.length
+    },
+    byEvent: [...eventBreakdownMap.values()],
+    byStaff: [...staffBreakdownMap.values()],
+    transactions: payments
+  });
+});
+
 export const requestOrganizerPayout = asyncHandler(async (req, res) => {
   const myEvents = await Event.find({ organizer: req.user._id }).select('_id');
   const eventIds = myEvents.map((e) => e._id);
 
   const eligible = await Payment.find({
     event: { $in: eventIds },
-    paymentStatus: 'succeeded',
+    paymentStatus: { $in: ['succeeded', 'paid'] },
     paymentType: { $in: ['ticket_booking', 'vendor_sponsorship'] },
     settlementStatus: 'held_in_treasury'
   });
@@ -1782,13 +1963,13 @@ export const handleRazorpayWebhook = asyncHandler(async (req, res) => {
         payment.ticket = ticket._id;
 
         if (payment.promoCode) {
-          await Event.updateOne(
-            { _id: ev._id, 'promoCodes.code': payment.promoCode },
-            {
-              $inc: { 'promoCodes.$.usedCount': 1 },
-              $addToSet: { 'promoCodes.$.usedBy': payment.user?._id || payment.user }
-            }
-          );
+          await redeemEventCouponAtomic({
+            eventId: ev._id,
+            code: payment.promoCode,
+            userId: payment.user?._id || payment.user,
+            paymentId: payment._id,
+            discountAmount: payment.discountAmount || 0
+          });
         }
 
         await Notification.create({

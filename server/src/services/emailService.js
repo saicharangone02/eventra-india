@@ -247,57 +247,87 @@ export async function sendKycDecisionEmail({ to, name, organization, decision, r
   return sendEmail({ to, subject, text, html });
 }
 
+const PERMISSION_LABELS = Object.freeze({
+  on_location_booking: 'On-Location Ticket Booking',
+  cash_collection: 'Cash Collection',
+  cash_confirmation: 'Cash Payment Confirmation',
+  qr_verification: 'QR Code Verification',
+  attendance_management: 'Attendance Management',
+  view_bookings: 'View Assigned Bookings'
+});
+
 export function buildGroundStaffWelcomeEmail({
   to,
   name,
-  password = '',
   employerName = 'Eventra Operations',
   employeeCode = '',
   eventTitle = 'Assigned Event Desk',
+  eventDate = '',
+  eventVenue = '',
   staffRole = 'Gate Check-In Officer',
   assignedGate = 'Gate A - Main Entry',
   shiftStart = '08:00',
   shiftEnd = '18:00',
+  permissions = [],
   counterNotes = '',
   customMessage = '',
+  inviteToken = '',
   isNewAccount = true
 }) {
   const baseUrl = String(env.clientUrl || 'http://localhost:5173').replace(/\/$/, '');
-  const loginUrl = `${baseUrl}/auth`;
-  const workspaceUrl = `${baseUrl}/dashboard`;
-  const hasPassword = Boolean(password);
-  const subject = hasPassword
-    ? `Eventra Ground Staff Login & Credentials (${employeeCode || 'Crew'})`
-    : `Eventra Ground Staff Shift & Login Link — ${eventTitle}`;
+  const loginUrl = `${baseUrl}/staff-portal/login`;
+  const activationUrl = inviteToken ? `${baseUrl}/staff-portal/activate?token=${encodeURIComponent(inviteToken)}` : '';
+  const workspaceUrl = `${baseUrl}/staff/dashboard`;
+  const hasActivationLink = Boolean(activationUrl);
+
+  const subject = hasActivationLink
+    ? `Eventra Ground Staff Invitation — ${eventTitle} (${employeeCode || 'Crew'})`
+    : `Eventra Ground Staff Shift Assignment — ${eventTitle}`;
 
   const safeName = escapeHtml(name || 'Crew Member');
   const safeEmployer = escapeHtml(employerName);
   const safeEmail = escapeHtml(to);
-  const safePassword = escapeHtml(password);
   const safeEmployeeCode = escapeHtml(employeeCode);
   const safeEvent = escapeHtml(eventTitle);
+  const safeEventDate = escapeHtml(eventDate);
+  const safeEventVenue = escapeHtml(eventVenue);
   const safeRole = escapeHtml(staffRole);
   const safeGate = escapeHtml(assignedGate);
   const safeShift = `${escapeHtml(shiftStart)} – ${escapeHtml(shiftEnd)}`;
   const safeNotes = escapeHtml(counterNotes);
   const safeCustomMsg = escapeHtml(customMessage);
   const safeLoginUrl = escapeHtml(loginUrl);
+  const safeActivationUrl = escapeHtml(activationUrl);
   const safeWorkspaceUrl = escapeHtml(workspaceUrl);
+
+  const readablePermissions = (Array.isArray(permissions) ? permissions : [])
+    .map((p) => PERMISSION_LABELS[p] || p)
+    .filter(Boolean);
+  const permissionsText = readablePermissions.length
+    ? readablePermissions.join(', ')
+    : 'Gate QR Verification, On-Location Booking, Attendance';
 
   const text = [
     `Hi ${name || 'Crew Member'},`,
     '',
-    `${employerName} has sent your Eventra Ground Staff login and duty details.`,
-    customMessage ? `\nMessage from Organizer:\n${customMessage}\n` : '',
-    `Website Login Link: ${loginUrl}`,
-    `Staff Workspace URL: ${workspaceUrl}`,
+    `${employerName} has invited you to join Ground Staff operations for "${eventTitle}".`,
+    customMessage ? `\nMessage from Organiser:\n${customMessage}\n` : '',
     `Login Email: ${to}`,
-    hasPassword ? `Temporary Password: ${password}` : 'Password: Use your existing staff password (or Forgot Password on the login page)',
+    hasActivationLink
+      ? `Account Activation Link (Create Your Password — valid for 48 hours, single-use):\n${activationUrl}`
+      : 'Account Status: Activated (use your existing Ground Staff password)',
+    `Dedicated Ground Staff Login URL: ${loginUrl}`,
+    `Staff Workspace URL: ${workspaceUrl}`,
     employeeCode ? `Employee ID: ${employeeCode}` : '',
-    `Event: ${eventTitle}`,
+    `Assigned Event: ${eventTitle}${eventDate ? ` (${eventDate})` : ''}${eventVenue ? ` • ${eventVenue}` : ''}`,
     `Duty & Gate/Counter: ${staffRole} — ${assignedGate}`,
     `Shift Timing: ${shiftStart} - ${shiftEnd}`,
-    counterNotes ? `Counter Instructions: ${counterNotes}` : '',
+    `Assigned Responsibilities: ${permissionsText}`,
+    counterNotes ? `Event Brief: ${counterNotes}` : '',
+    '',
+    hasActivationLink
+      ? 'Instructions: Click the secure activation link above to set your own password, then sign in anytime via the Ground Staff Login URL.'
+      : 'Instructions: Sign in through the Ground Staff Login URL above with your registered staff email and password.',
     '',
     '— Eventra India Operations'
   ]
@@ -305,78 +335,88 @@ export function buildGroundStaffWelcomeEmail({
     .join('\n');
 
   const html = wrapBrandEmailTemplate({
-    badge: isNewAccount ? 'Ground Staff Onboarding' : 'Staff Credentials & Shift Access',
-    heading: hasPassword ? 'Your Ground Staff Login Details' : `Shift & Login Access: ${eventTitle}`,
+    badge: isNewAccount ? 'Ground Staff Invitation' : 'Staff Shift & Portal Access',
+    heading: hasActivationLink ? 'Activate Your Ground Staff Account' : `Event Duty Assignment: ${eventTitle}`,
     bodyHtml: `
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#18181B;">Hi <strong>${safeName}</strong>,</p>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#52525B;">
-        <strong>${safeEmployer}</strong> invited you to operate as Ground Staff on Eventra India. Sign in using the credentials and direct portal link below.
+        <strong>${safeEmployer}</strong> invited you to serve as Ground Staff on Eventra India for <strong>${safeEvent}</strong>.
+        ${
+          hasActivationLink
+            ? 'For security, passwords are never sent by email. Use the one-time activation button below to create your own password.'
+            : 'Use the dedicated Ground Staff Login portal below to access your assigned event console.'
+        }
       </p>
 
       ${safeCustomMsg ? `
       <div style="margin:0 0 18px;padding:12px 16px;border-radius:10px;background-color:#FFFBEB;border:1px solid #FDE68A;font-size:13px;line-height:1.5;color:#92400E;">
-        <strong>Note from Organizer:</strong> ${safeCustomMsg}
+        <strong>Note from Organiser:</strong> ${safeCustomMsg}
       </div>` : ''}
 
       <div style="margin:0 0 22px;padding:20px;background-color:#FAF9F6;border:1px solid #E4E4E7;border-radius:12px;">
         <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#065F46;margin-bottom:12px;">
-          Login Credentials
+          Ground Staff Access &amp; Security
         </div>
         <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:13px;border-collapse:collapse;">
           <tr>
-            <td style="padding:7px 0;color:#71717A;border-bottom:1px solid #E4E4E7;">Login Email</td>
+            <td style="padding:7px 0;color:#71717A;border-bottom:1px solid #E4E4E7;">Staff Email</td>
             <td style="padding:7px 0;text-align:right;font-family:Consolas,Monaco,monospace;font-weight:700;color:#18181B;border-bottom:1px solid #E4E4E7;">${safeEmail}</td>
           </tr>
-          ${hasPassword ? `
           <tr>
-            <td style="padding:7px 0;color:#71717A;border-bottom:1px solid #E4E4E7;">Temporary Password</td>
-            <td style="padding:7px 0;text-align:right;border-bottom:1px solid #E4E4E7;">
-              <span style="display:inline-block;padding:4px 10px;background-color:#ECFDF5;border:1px solid #A7F3D0;border-radius:6px;font-family:Consolas,Monaco,monospace;font-weight:700;color:#065F46;">${safePassword}</span>
-            </td>
-          </tr>` : `
-          <tr>
-            <td style="padding:7px 0;color:#71717A;border-bottom:1px solid #E4E4E7;">Password</td>
-            <td style="padding:7px 0;text-align:right;color:#52525B;border-bottom:1px solid #E4E4E7;">Use your existing staff password</td>
-          </tr>`}
-          <tr>
-            <td style="padding:9px 0 0;color:#71717A;">Login Page</td>
-            <td style="padding:9px 0 0;text-align:right;font-family:Consolas,Monaco,monospace;font-size:12px;">
+            <td style="padding:7px 0;color:#71717A;border-bottom:1px solid #E4E4E7;">Dedicated Login URL</td>
+            <td style="padding:7px 0;text-align:right;font-family:Consolas,Monaco,monospace;font-size:12px;border-bottom:1px solid #E4E4E7;">
               <a href="${safeLoginUrl}" style="color:#065F46;font-weight:600;text-decoration:none;">${safeLoginUrl}</a>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:9px 0 0;color:#71717A;">Password Setup</td>
+            <td style="padding:9px 0 0;text-align:right;color:#52525B;">
+              ${hasActivationLink ? 'Create your own password via link below (48h expiry)' : 'Use your existing Ground Staff password'}
             </td>
           </tr>
         </table>
         <div style="margin-top:18px;text-align:center;">
+          ${hasActivationLink ? `
+          <a href="${safeActivationUrl}" style="display:inline-block;padding:12px 24px;background-color:#065F46;color:#FFFFFF;font-size:13px;font-weight:700;text-decoration:none;border-radius:10px;margin-bottom:8px;">
+            Activate Account &amp; Set Password &rarr;
+          </a>
+          <div style="margin-top:8px;font-size:11px;color:#71717A;">
+            Already activated? <a href="${safeLoginUrl}" style="color:#065F46;font-weight:600;text-decoration:none;">Sign In at Ground Staff Portal</a>
+          </div>` : `
           <a href="${safeLoginUrl}" style="display:inline-block;padding:12px 24px;background-color:#065F46;color:#FFFFFF;font-size:13px;font-weight:700;text-decoration:none;border-radius:10px;">
             Sign In to Ground Staff Portal &rarr;
-          </a>
+          </a>`}
         </div>
       </div>
 
       <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="font-size:13px;border-collapse:collapse;margin-bottom:16px;">
         <tr>
           <td colspan="2" style="padding:0 0 8px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:0.08em;color:#71717A;">
-            Assigned Shift &amp; Desk
+            Assigned Event &amp; Responsibilities
           </td>
         </tr>
         ${safeEmployeeCode ? `<tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Employee ID</td><td style="padding:7px 0;text-align:right;font-family:Consolas,Monaco,monospace;font-weight:700;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeEmployeeCode}</td></tr>` : ''}
         <tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Event</td><td style="padding:7px 0;text-align:right;font-weight:600;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeEvent}</td></tr>
+        ${safeEventDate ? `<tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Date &amp; Time</td><td style="padding:7px 0;text-align:right;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeEventDate}</td></tr>` : ''}
+        ${safeEventVenue ? `<tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Venue</td><td style="padding:7px 0;text-align:right;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeEventVenue}</td></tr>` : ''}
         <tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Duty &amp; Gate / Counter</td><td style="padding:7px 0;text-align:right;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeRole} &bull; ${safeGate}</td></tr>
         <tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Shift Timing</td><td style="padding:7px 0;text-align:right;font-family:Consolas,Monaco,monospace;color:#18181B;border-bottom:1px solid #F4F4F5;">${safeShift}</td></tr>
-        <tr><td style="padding:7px 0;color:#71717A;">Direct Workspace</td><td style="padding:7px 0;text-align:right;"><a href="${safeWorkspaceUrl}" style="color:#065F46;font-weight:600;text-decoration:none;">Open Dashboard</a></td></tr>
+        <tr><td style="padding:7px 0;color:#71717A;border-bottom:1px solid #F4F4F5;">Permissions</td><td style="padding:7px 0;text-align:right;color:#065F46;font-weight:600;border-bottom:1px solid #F4F4F5;">${escapeHtml(permissionsText)}</td></tr>
+        <tr><td style="padding:7px 0;color:#71717A;">Staff Workspace</td><td style="padding:7px 0;text-align:right;"><a href="${safeWorkspaceUrl}" style="color:#065F46;font-weight:600;text-decoration:none;">Open Staff Dashboard</a></td></tr>
       </table>
 
       ${safeNotes ? `
       <div style="padding:12px 14px;border-radius:10px;background-color:#FAF9F6;border:1px solid #E4E4E7;font-size:12px;line-height:1.5;color:#18181B;">
-        <strong>Counter Instructions:</strong> ${safeNotes}
+        <strong>Brief &amp; Instructions:</strong> ${safeNotes}
       </div>` : ''}
 
       <p style="margin:16px 0 0;font-size:12px;line-height:1.5;color:#71717A;">
-        Please keep your login password confidential. If you need to change it, use Forgot Password on the login page.
+        This invitation link is single-use and private to your account. Keep your login URL and password confidential.
       </p>
     `
   });
 
-  return { subject, text, html, loginUrl, workspaceUrl };
+  return { subject, text, html, loginUrl, activationUrl, workspaceUrl };
 }
 
 export async function sendGroundStaffWelcomeEmail(params) {

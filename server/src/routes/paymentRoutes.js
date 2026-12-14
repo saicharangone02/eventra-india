@@ -8,6 +8,7 @@ import {
   adminGetAllPayments,
   adminRefundPayment,
   getOrganizerTreasury,
+  getOrganizerCollectionReport,
   requestOrganizerPayout,
   handleRazorpayWebhook
 } from '../controllers/paymentController.js';
@@ -23,6 +24,7 @@ router.post('/:id/fail', protect, failPaymentOrder);
 router.post('/checkout', protect, checkoutAndPay);
 router.get('/my', protect, getMyPayments);
 router.get('/organizer/treasury', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, getOrganizerTreasury);
+router.get('/organizer/collections', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, getOrganizerCollectionReport);
 router.post('/organizer/request-payout', protect, authorize(ROLES.ORGANIZER, ROLES.SUPER_ADMIN), requireVerifiedPartner, requestOrganizerPayout);
 router.get('/admin/all', protect, authorize(ROLES.SUPER_ADMIN), adminGetAllPayments);
 router.post('/admin/:id/refund', protect, authorize(ROLES.SUPER_ADMIN), adminRefundPayment);

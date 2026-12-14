@@ -141,9 +141,27 @@ export function CheckoutPage() {
     ? selectedSeats.reduce((s, item) => s + item.price, 0)
     : (activeTier?.price || 0) * quantity;
 
+  const computeClientCouponDiscount = (offer, baseSubtotal) => {
+    if (!offer || baseSubtotal <= 0) return 0;
+    const minReq = Number(offer.minBookingAmount || 0);
+    if (minReq > 0 && baseSubtotal < minReq) return 0;
+    const dType = offer.discountType === 'fixed' ? 'fixed' : 'percentage';
+    const dVal = Number(offer.discountValue ?? offer.discountPercent ?? 0);
+    let discount = dType === 'fixed' ? dVal : Math.round((baseSubtotal * dVal) / 100);
+    const maxCap = Number(offer.maxDiscountAmount || 0);
+    if (maxCap > 0 && discount > maxCap) discount = maxCap;
+    return Math.min(baseSubtotal, Math.max(0, Math.round(discount)));
+  };
+
+  const formatCouponBadge = (offer) =>
+    offer?.discountType === 'fixed'
+      ? `${formatINR(offer.discountValue ?? offer.discountPercent ?? 0)} OFF`
+      : `${offer?.discountValue ?? offer?.discountPercent ?? 0}% OFF`;
+
   const availablePromos = (event?.promoCodes || []).filter(
     (p) =>
       p.active !== false &&
+      (!p.startsAt || new Date(p.startsAt).getTime() <= Date.now()) &&
       (!p.expiresAt || new Date(p.expiresAt).getTime() >= Date.now()) &&
       (!p.maxUses || (p.usedCount || 0) < p.maxUses)
   );
@@ -165,10 +183,14 @@ export function CheckoutPage() {
     try {
       const res = await apiRequest(`/events/${event._id}/promo-validate`, {
         method: 'POST',
-        body: { code: clean }
+        body: { code: clean, subtotal }
       });
       setVerifiedPromo(res.promo);
-      toast(`Applied ${res.promo.code} (${res.promo.discountPercent}% OFF)`, 'success');
+      const savedAmt = Number(res.promo?.calculatedDiscount ?? computeClientCouponDiscount(res.promo, subtotal));
+      toast(
+        `Applied ${res.promo.code} (${formatCouponBadge(res.promo)}${savedAmt > 0 ? ` • You save ${formatINR(savedAmt)}` : ''})`,
+        'success'
+      );
     } catch (err) {
       setVerifiedPromo(null);
       toast(err.message, 'error');
@@ -185,7 +207,7 @@ export function CheckoutPage() {
       toast(`Coupon ${removedCode} removed.`, 'info');
     }
   };
-  const discountAmount = matchedPromo ? Math.round((subtotal * matchedPromo.discountPercent) / 100) : 0;
+  const discountAmount = matchedPromo ? computeClientCouponDiscount(matchedPromo, subtotal) : 0;
   const netSubtotal = Math.max(0, subtotal - discountAmount);
   const platformFee = netSubtotal === 0 ? 0 : Math.max(25, Math.round(netSubtotal * 0.03));
   const taxAmount = netSubtotal === 0 ? 0 : Math.round(netSubtotal * 0.18);
@@ -715,8 +737,10 @@ export function CheckoutPage() {
                 <span>
                   <strong className="font-mono">{matchedPromo.code}</strong> applied •{' '}
                   {discountAmount > 0
-                    ? `You save ${formatINR(discountAmount)} (${matchedPromo.discountPercent}% OFF)`
-                    : `${matchedPromo.discountPercent}% OFF active on booking`}
+                    ? `You save ${formatINR(discountAmount)} (${formatCouponBadge(matchedPromo)})`
+                    : Number(matchedPromo.minBookingAmount || 0) > subtotal
+                    ? `Min booking ${formatINR(matchedPromo.minBookingAmount)} required`
+                    : `${formatCouponBadge(matchedPromo)} active on booking`}
                 </span>
               </div>
             )}
@@ -727,7 +751,8 @@ export function CheckoutPage() {
                   {availablePromos.map((offer) => {
                     const isApplied = matchedPromo?.code?.toUpperCase() === offer.code.toUpperCase();
                     const isUsed = Boolean(offer.alreadyUsed);
-                    const estSavings = Math.round((subtotal * Number(offer.discountPercent || 0)) / 100);
+                    const estSavings = computeClientCouponDiscount(offer, subtotal);
+                    const meetsMin = !offer.minBookingAmount || subtotal >= Number(offer.minBookingAmount);
                     return (
                       <div
                         key={offer.code}
@@ -742,7 +767,7 @@ export function CheckoutPage() {
                         <div className="min-w-0 space-y-0.5">
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="px-2 py-0.5 rounded-md bg-[#065F46] text-white text-[10px] font-bold font-mono tracking-wider">
-                              {offer.discountPercent}% OFF
+                              {formatCouponBadge(offer)}
                             </span>
                             <span className="font-mono font-bold text-xs text-[#18181B] tracking-wide">
                               {offer.code}
@@ -754,13 +779,15 @@ export function CheckoutPage() {
                             )}
                           </div>
                           <p className="text-[11px] text-[#71717A] leading-snug">
-                            {offer.description || `Flat ${offer.discountPercent}% instant savings on this order`}
-                            {subtotal > 0 && !isUsed && (
+                            {offer.description || `Instant ${formatCouponBadge(offer)} savings on this event`}
+                            {subtotal > 0 && !isUsed && meetsMin && estSavings > 0 && (
                               <span className="text-[#065F46] font-semibold"> • Save {formatINR(estSavings)}</span>
                             )}
                           </p>
                           <p className="text-[10px] font-mono text-[#71717A]">
-                            {Math.max(0, (offer.maxUses || 100) - (offer.usedCount || 0))} redemptions left
+                            {Math.max(0, (offer.maxUses || 100) - (offer.usedCount || 0))} left
+                            {Number(offer.minBookingAmount || 0) > 0 ? ` • Min ${formatINR(offer.minBookingAmount)}` : ''}
+                            {Number(offer.maxDiscountAmount || 0) > 0 ? ` • Max ${formatINR(offer.maxDiscountAmount)}` : ''}
                           </p>
                         </div>
 
@@ -799,7 +826,7 @@ export function CheckoutPage() {
             </div>
             {discountAmount > 0 && matchedPromo && (
               <div className="flex justify-between text-[#065F46]">
-                <span>Promo Discount ({matchedPromo.code} • {matchedPromo.discountPercent}%)</span>
+                <span>Promo Discount ({matchedPromo.code} • {formatCouponBadge(matchedPromo)})</span>
                 <span>-{formatINR(discountAmount)}</span>
               </div>
             )}

@@ -20,20 +20,25 @@ export function Footer() {
           <ul className="space-y-1.5 text-xs text-[#141413]">
             <li><Link to="/explore" className="hover:text-[#065F46] transition-colors">Upcoming Shows &amp; Summits</Link></li>
             <li><Link to="/dashboard" className="hover:text-[#065F46] transition-colors">My Passes &amp; Workspace</Link></li>
-            <li><Link to="/auth" className="hover:text-[#065F46] transition-colors">Member Sign In</Link></li>
+            <li><Link to="/auth" className="hover:text-[#065F46] transition-colors">Customer Sign In</Link></li>
             <li>
-              <Link to="/partners" className="inline-flex items-center gap-1 text-[#065F46] font-semibold hover:underline">
-                <Sparkles className="w-3 h-3 text-[#D97706]" /> Host or Partner With Eventra
+              <Link to="/partner-program" className="inline-flex items-center gap-1 text-[#065F46] font-semibold hover:underline">
+                <Sparkles className="w-3 h-3 text-[#D97706]" /> Partner With Eventra
               </Link>
             </li>
           </ul>
         </div>
 
         <div className="space-y-2.5">
-          <p className="text-xs font-mono uppercase tracking-wider text-[#6B6B73]">Signature Cities</p>
-          <p className="text-xs text-[#6B6B73] flex items-start gap-2 leading-relaxed">
-            <MapPin className="w-4 h-4 text-[#D97706] shrink-0 mt-0.5" />
-            Mumbai • Bengaluru • New Delhi NCR • Hyderabad • Pune • Chennai
+          <p className="text-xs font-mono uppercase tracking-wider text-[#6B6B73]">Support &amp; Policies</p>
+          <ul className="space-y-1.5 text-xs text-[#141413]">
+            <li><Link to="/contact" className="hover:text-[#065F46] transition-colors">Contact Us</Link></li>
+            <li><Link to="/privacy-policy" className="hover:text-[#065F46] transition-colors">Privacy Policy</Link></li>
+            <li><Link to="/terms" className="hover:text-[#065F46] transition-colors">Terms &amp; Conditions</Link></li>
+          </ul>
+          <p className="text-[11px] text-[#6B6B73] flex items-start gap-1.5 leading-relaxed pt-1">
+            <MapPin className="w-3.5 h-3.5 text-[#D97706] shrink-0 mt-0.5" />
+            Mumbai • Bengaluru • Delhi NCR • Hyderabad
           </p>
         </div>
       </div>
@@ -41,7 +46,6 @@ export function Footer() {
       <div className="border-t border-[#EFECE4] bg-[#FAF8F4]">
         <div className="max-w-[1400px] mx-auto px-4 sm:px-6 py-3.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#6B6B73]">
           <span>&copy; {new Date().getFullYear()} Eventra India. Curated Live Venues &amp; Ticketing.</span>
-          <span className="font-mono text-[#065F46]">Instant Digital QR Entry • 24/7 Venue Support</span>
         </div>
       </div>
     </footer>

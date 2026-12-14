@@ -1,7 +1,11 @@
 import crypto from 'crypto';
 import path from 'path';
 import { User, ensureOrganizerId } from '../models/User.js';
+import { StaffAssignment } from '../models/StaffAssignment.js';
 import { RegistrationOtp } from '../models/RegistrationOtp.js';
+import { ContactInquiry } from '../models/ContactInquiry.js';
+import { Ticket } from '../models/Ticket.js';
+import { Event } from '../models/Event.js';
 import { DocumentRecord } from '../models/DocumentRecord.js';
 import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
@@ -16,6 +20,7 @@ import {
   verifyEmailVerificationToken
 } from '../services/tokenService.js';
 import {
+  sendEmail,
   sendRegistrationOtpEmail,
   sendPasswordResetOtpEmail,
   sendPasswordResetSuccessEmail,
@@ -31,7 +36,12 @@ import {
   generatePresignedS3DownloadUrl
 } from '../services/documentStorageService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
-import { safeEqualStrings, ensureMinLengthPassword } from '../utils/security.js';
+import {
+  safeEqualStrings,
+  ensureMinLengthPassword,
+  encodeOtpForStorage,
+  verifyOtpAgainstStored
+} from '../utils/security.js';
 import { findPlanForRole, buildPartnerPlanSubdoc, getEffectivePartnerPrivileges } from '../utils/partnerPlans.js';
 
 async function syncKycDocumentRecords(targetUser) {
@@ -86,8 +96,7 @@ async function verifyRegistrationOtpRecord(cleanEmail, otp) {
   if (record.expiresAt.getTime() < Date.now()) {
     throw new ApiError(400, 'Email verification OTP has expired. Please request a new code.');
   }
-  const candidateHash = crypto.createHash('sha256').update(String(otp || '').trim()).digest('hex');
-  if (!safeEqualStrings(candidateHash, record.otpHash)) {
+  if (!verifyOtpAgainstStored(otp, record.otpHash, env.nodeEnv)) {
     const nextAttempts = (record.attempts || 0) + 1;
     record.attempts = nextAttempts;
     if (nextAttempts >= 5) {
@@ -138,7 +147,7 @@ export const sendRegistrationOtp = asyncHandler(async (req, res) => {
   }
 
   const otp = String(crypto.randomInt(100000, 1000000));
-  const otpHash = crypto.createHash('sha256').update(otp).digest('hex');
+  const otpHash = encodeOtpForStorage(otp, env.nodeEnv);
   const expiresAt = new Date(Date.now() + 10 * 60 * 1000);
 
   await RegistrationOtp.findOneAndUpdate(
@@ -282,35 +291,64 @@ export const register = asyncHandler(async (req, res) => {
   });
 });
 
-export const login = asyncHandler(async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) {
-    throw new ApiError(400, 'Email and password are required.');
-  }
-
-  const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password +refreshTokens');
-  if (!user || !(await user.comparePassword(password))) {
-    throw new ApiError(401, 'Invalid email or password.');
-  }
-  if (user.status === 'suspended') {
-    throw new ApiError(403, 'Account has been suspended by an administrator.');
-  }
-
-  const accessToken = generateAccessToken(user);
-  const refreshToken = generateRefreshToken(user);
-  user.refreshTokens = [...(user.refreshTokens || []).slice(-4), refreshToken];
-  user.lastLoginAt = new Date();
-  await ensureOrganizerId(user);
-  await user.save();
-
-  res.json({
-    success: true,
-    user: user.toSafeJSON(),
-    permissions: ROLE_META[user.role]?.permissions || [],
-    accessToken,
-    refreshToken
-  });
+const PORTAL_ROLE_REJECTION_MESSAGE = Object.freeze({
+  [ROLES.ATTENDEE]:
+    'This Customer Sign In is only for normal user accounts. Please use your dedicated Organiser, Vendor, Ground Staff, or Super Admin login page.',
+  [ROLES.ORGANIZER]: 'Access denied. Only Organiser accounts are permitted to sign in through the Organiser Portal.',
+  [ROLES.VENDOR]: 'Access denied. Only Vendor accounts are permitted to sign in through the Vendor Portal.',
+  [ROLES.STAFF]: 'Access denied. Only Ground Staff accounts are permitted to sign in through the Ground Staff Portal.',
+  [ROLES.SUPER_ADMIN]: 'Access denied. This login portal is restricted to Super Admin accounts.'
 });
+
+export function createPortalLoginHandler(requiredRole = ROLES.ATTENDEE) {
+  return asyncHandler(async (req, res) => {
+    const { email, password } = req.body;
+    if (!email || !password) {
+      throw new ApiError(400, 'Email and password are required.');
+    }
+
+    const user = await User.findOne({ email: email.toLowerCase().trim() }).select('+password +refreshTokens');
+    if (!user || !(await user.comparePassword(password))) {
+      throw new ApiError(401, 'Invalid email or password.');
+    }
+    if (user.status === 'suspended') {
+      throw new ApiError(403, 'Account has been suspended by an administrator or organiser.');
+    }
+    if (user.role === ROLES.STAFF && user.staffActivated === false) {
+      throw new ApiError(
+        403,
+        'Your Ground Staff account is pending activation. Open the invitation link sent to your email to create your password.'
+      );
+    }
+    if (user.role !== requiredRole) {
+      throw new ApiError(
+        403,
+        PORTAL_ROLE_REJECTION_MESSAGE[requiredRole] || 'Access denied for this login portal.'
+      );
+    }
+
+    const accessToken = generateAccessToken(user);
+    const refreshToken = generateRefreshToken(user);
+    user.refreshTokens = [...(user.refreshTokens || []).slice(-4), refreshToken];
+    user.lastLoginAt = new Date();
+    await ensureOrganizerId(user);
+    await user.save();
+
+    res.json({
+      success: true,
+      user: user.toSafeJSON(),
+      permissions: ROLE_META[user.role]?.permissions || [],
+      accessToken,
+      refreshToken
+    });
+  });
+}
+
+export const login = createPortalLoginHandler(ROLES.ATTENDEE);
+export const loginOrganizer = createPortalLoginHandler(ROLES.ORGANIZER);
+export const loginVendor = createPortalLoginHandler(ROLES.VENDOR);
+export const loginStaff = createPortalLoginHandler(ROLES.STAFF);
+export const loginSuperAdmin = createPortalLoginHandler(ROLES.SUPER_ADMIN);
 
 export const refresh = asyncHandler(async (req, res) => {
   const { refreshToken } = req.body;
@@ -328,6 +366,9 @@ export const refresh = asyncHandler(async (req, res) => {
   const user = await User.findById(decoded.sub).select('+refreshTokens');
   if (!user || !user.refreshTokens.includes(refreshToken)) {
     throw new ApiError(401, 'Refresh token revoked.');
+  }
+  if (user.status === 'suspended' || (user.role === ROLES.STAFF && user.staffActivated === false)) {
+    throw new ApiError(403, 'Account access is suspended or pending activation.');
   }
 
   const newAccessToken = generateAccessToken(user);
@@ -366,6 +407,9 @@ export const getMe = asyncHandler(async (req, res) => {
 });
 
 export const updateProfile = asyncHandler(async (req, res) => {
+  if (req.body?.role !== undefined && req.body.role !== req.user.role) {
+    throw new ApiError(403, 'Role changes are restricted to authorized administrative processes.');
+  }
   const allowedFields = ['name', 'title', 'organization', 'phone', 'bio', 'interests', 'skills', 'networkingOptIn'];
   for (const field of allowedFields) {
     if (req.body[field] !== undefined) {
@@ -400,7 +444,7 @@ export const getPartnerPlans = asyncHandler(async (_req, res) => {
   res.json({
     success: true,
     organizerPlans: cfg.organizerPlans || [],
-    vendorPlans: cfg.vendorPlans || [],
+    vendorPlans: [],
     ticketPlatformCommissionPercent: cfg.ticketPlatformCommissionPercent ?? 5,
     ticketConvenienceFeePercent: cfg.ticketConvenienceFeePercent ?? 3,
     vendorFacilitationFeePercent: cfg.vendorFacilitationFeePercent ?? 4,
@@ -448,9 +492,10 @@ export const partnerRegister = asyncHandler(async (req, res) => {
   await assertRegistrationEmailVerified({ email: cleanEmail, verificationToken, otp });
 
   const config = await getSingletonConfig();
-  const selectedPlan = findPlanForRole(config, role, planKey);
-  if (planKey && !selectedPlan) {
-    throw new ApiError(400, 'Selected partner package does not exist for your registration track.');
+  const isOrganizer = role === ROLES.ORGANIZER;
+  const selectedPlan = isOrganizer ? findPlanForRole(config, role, planKey) : null;
+  if (isOrganizer && planKey && !selectedPlan) {
+    throw new ApiError(400, 'Selected organizer package does not exist.');
   }
   const verificationStatus = config.requireKycForPartners ? 'pending_review' : 'approved';
   const initialPartnerPlan = selectedPlan
@@ -499,6 +544,15 @@ export const partnerRegister = asyncHandler(async (req, res) => {
     ...(initialPartnerPlan ? { partnerPlan: initialPartnerPlan } : {}),
     title: title || (role === ROLES.ORGANIZER ? 'Event Director' : 'Business Partner'),
     organization: organization.trim(),
+    ...(role === ROLES.ORGANIZER && (req.body?.assignedVenue?.name || req.body?.venueName)
+      ? {
+          assignedVenue: {
+            name: String(req.body?.assignedVenue?.name || req.body?.venueName || '').trim(),
+            city: String(req.body?.assignedVenue?.city || req.body?.venueCity || '').trim(),
+            address: String(req.body?.assignedVenue?.address || req.body?.venueAddress || '').trim()
+          }
+        }
+      : {}),
     bio
   });
 
@@ -564,7 +618,7 @@ export const resubmitKyc = asyncHandler(async (req, res) => {
     throw new ApiError(403, 'Only Organizer or Vendor accounts submit business KYC.');
   }
 
-  if (req.user.partnerPlan?.status === 'pending_payment') {
+  if (req.user.role === ROLES.ORGANIZER && req.user.partnerPlan?.status === 'pending_payment') {
     throw new ApiError(403, 'Please pay your subscription package fee first before uploading KYC documents.');
   }
 
@@ -751,7 +805,7 @@ export const forgotPassword = asyncHandler(async (req, res) => {
   }
 
   const otp = String(crypto.randomInt(100000, 1000000));
-  user.resetPasswordOtpHash = crypto.createHash('sha256').update(otp).digest('hex');
+  user.resetPasswordOtpHash = encodeOtpForStorage(otp, env.nodeEnv);
   user.resetPasswordOtpExpires = new Date(Date.now() + 15 * 60 * 1000);
   user.resetPasswordOtpAttempts = 0;
   await user.save({ validateBeforeSave: false });
@@ -785,8 +839,7 @@ export const verifyResetOtp = asyncHandler(async (req, res) => {
   if (user.resetPasswordOtpExpires.getTime() < Date.now()) {
     throw new ApiError(400, 'Verification code has expired. Please request a new code.');
   }
-  const candidateHash = crypto.createHash('sha256').update(otp).digest('hex');
-  if (!safeEqualStrings(candidateHash, user.resetPasswordOtpHash)) {
+  if (!verifyOtpAgainstStored(otp, user.resetPasswordOtpHash, env.nodeEnv)) {
     const nextAttempts = (user.resetPasswordOtpAttempts || 0) + 1;
     user.resetPasswordOtpAttempts = nextAttempts;
     if (nextAttempts >= 5) {
@@ -821,8 +874,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Verification code has expired. Please request a new code.');
   }
 
-  const candidateHash = crypto.createHash('sha256').update(otp).digest('hex');
-  if (!safeEqualStrings(candidateHash, user.resetPasswordOtpHash)) {
+  if (!verifyOtpAgainstStored(otp, user.resetPasswordOtpHash, env.nodeEnv)) {
     const nextAttempts = (user.resetPasswordOtpAttempts || 0) + 1;
     user.resetPasswordOtpAttempts = nextAttempts;
     if (nextAttempts >= 5) {
@@ -839,6 +891,7 @@ export const resetPassword = asyncHandler(async (req, res) => {
   }
 
   user.password = newPassword;
+  user.tokenVersion = Number(user.tokenVersion || 0) + 1;
   user.resetPasswordOtpHash = undefined;
   user.resetPasswordOtpExpires = undefined;
   user.resetPasswordOtpAttempts = 0;
@@ -966,6 +1019,106 @@ export const downloadStoredDocument = asyncHandler(async (req, res) => {
   res.send(buffer);
 });
 
+export const getStaffInviteInfo = asyncHandler(async (req, res) => {
+  const rawToken = String(req.params.token || '').trim();
+  if (!rawToken || rawToken.length < 16) {
+    throw new ApiError(400, 'Invalid invitation link.');
+  }
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const assignment = await StaffAssignment.findOne({ inviteTokenHash: tokenHash })
+    .select('+inviteTokenExpiresAt')
+    .populate('staffUser', 'name email status staffActivated')
+    .populate('organizer', 'name organization')
+    .populate('event', 'title startDate venue');
+
+  if (!assignment || !assignment.staffUser) {
+    throw new ApiError(404, 'Invitation link is invalid or has already been used.');
+  }
+  if (assignment.status === 'revoked' || assignment.invitationStatus === 'revoked' || assignment.staffUser.status === 'suspended') {
+    throw new ApiError(403, 'This staff invitation has been revoked by the organiser.');
+  }
+  if (!assignment.inviteTokenExpiresAt || assignment.inviteTokenExpiresAt.getTime() < Date.now()) {
+    throw new ApiError(400, 'This staff invitation link has expired. Ask your organiser to resend an invitation.');
+  }
+
+  res.json({
+    success: true,
+    invite: {
+      staffName: assignment.staffUser.name,
+      staffEmail: assignment.staffUser.email,
+      organizerName: assignment.organizer?.organization || assignment.organizer?.name || 'Organiser',
+      eventTitle: assignment.event?.title || 'Event Desk',
+      assignedGate: assignment.assignedGate,
+      staffRole: assignment.staffRole,
+      permissions: assignment.permissions || [],
+      expiresAt: assignment.inviteTokenExpiresAt
+    }
+  });
+});
+
+export const activateStaffInvite = asyncHandler(async (req, res) => {
+  const rawToken = String(req.body?.token || '').trim();
+  const password = String(req.body?.password || '');
+  if (!rawToken || rawToken.length < 16) {
+    throw new ApiError(400, 'Valid invitation token is required.');
+  }
+  ensureMinLengthPassword(password, ApiError);
+
+  const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
+  const assignment = await StaffAssignment.findOne({ inviteTokenHash: tokenHash })
+    .select('+inviteTokenHash +inviteTokenExpiresAt')
+    .populate('organizer', 'name organization')
+    .populate('event', 'title');
+
+  if (!assignment) {
+    throw new ApiError(400, 'Invitation link is invalid or has already been used.');
+  }
+  if (assignment.status === 'revoked' || assignment.invitationStatus === 'revoked') {
+    throw new ApiError(403, 'This staff invitation was revoked by the organiser.');
+  }
+  if (!assignment.inviteTokenExpiresAt || assignment.inviteTokenExpiresAt.getTime() < Date.now()) {
+    throw new ApiError(400, 'This staff invitation link has expired. Request a new invitation from your organiser.');
+  }
+
+  const staffUser = await User.findById(assignment.staffUser).select('+password +refreshTokens');
+  if (!staffUser || staffUser.role !== ROLES.STAFF) {
+    throw new ApiError(404, 'Ground Staff account not found.');
+  }
+  if (staffUser.status === 'suspended') {
+    throw new ApiError(403, 'This staff account has been deactivated by the organiser.');
+  }
+
+  const now = new Date();
+  staffUser.password = password;
+  staffUser.staffActivated = true;
+  staffUser.tokenVersion = Number(staffUser.tokenVersion || 0) + 1;
+  staffUser.refreshTokens = [];
+  await staffUser.save();
+
+  assignment.invitationStatus = 'accepted';
+  assignment.activatedAt = now;
+  assignment.inviteTokenHash = '';
+  assignment.inviteTokenExpiresAt = undefined;
+  await assignment.save();
+
+  await AuditLog.create({
+    actor: staffUser._id,
+    actorEmail: staffUser.email,
+    actorRole: staffUser.role,
+    action: 'STAFF_ACCOUNT_ACTIVATED',
+    targetType: 'StaffAssignment',
+    targetId: assignment.employeeCode,
+    details: `${staffUser.email} activated Ground Staff account for "${assignment.event?.title || 'Event'}"`
+  });
+
+  res.json({
+    success: true,
+    message: 'Your Ground Staff password has been set and your account is active.',
+    loginPath: '/staff-portal/login',
+    email: staffUser.email
+  });
+});
+
 export const serveMediaFromS3 = asyncHandler(async (req, res) => {
   const objectKey = decodeURIComponent(req.params[0] || req.params.key || '');
   const { buffer, mimeType } = await fetchMediaAsset(objectKey);
@@ -977,4 +1130,93 @@ export const serveMediaFromS3 = asyncHandler(async (req, res) => {
   }
   res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(buffer);
+});
+
+export const submitContactInquiry = asyncHandler(async (req, res) => {
+  const { name, email, topic = 'General Support', reference = '', message } = req.body || {};
+  const cleanName = String(name || '').trim();
+  const cleanEmail = String(email || '').toLowerCase().trim();
+  const cleanTopic = String(topic || 'General Support').trim();
+  const cleanRef = String(reference || '').trim().slice(0, 60);
+  const cleanMsg = String(message || '').trim();
+
+  if (cleanName.length < 2 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail) || cleanMsg.length < 10) {
+    throw new ApiError(400, 'Please enter your name, a valid email address, and a clear message (at least 10 characters).');
+  }
+
+  const referenceId = `CNT-${Date.now().toString().slice(-6)}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
+  const supportInbox = env.smtp?.user || 'support@eventra.in';
+
+  let relatedEventId;
+  let relatedOrganizerId = req.user?.role === ROLES.ORGANIZER ? req.user._id : undefined;
+
+  if (cleanRef) {
+    const matchedTicket = await Ticket.findOne({ ticketCode: cleanRef.toUpperCase() }).populate('event', 'organizer');
+    if (matchedTicket?.event) {
+      relatedEventId = matchedTicket.event._id;
+      relatedOrganizerId = relatedOrganizerId || matchedTicket.event.organizer;
+    } else if (/^[a-f0-9]{24}$/i.test(cleanRef)) {
+      const matchedEv = await Event.findById(cleanRef).select('_id organizer');
+      if (matchedEv) {
+        relatedEventId = matchedEv._id;
+        relatedOrganizerId = relatedOrganizerId || matchedEv.organizer;
+      }
+    }
+  }
+
+  const createdInquiry = await ContactInquiry.create({
+    referenceId,
+    source: req.user?.role === ROLES.ORGANIZER ? 'organizer_escalation' : 'contact_us',
+    priority: req.user?.role === ROLES.ORGANIZER ? 'high' : 'normal',
+    name: cleanName,
+    email: cleanEmail,
+    topic: cleanTopic,
+    reference: cleanRef,
+    message: cleanMsg,
+    senderUser: req.user?._id || undefined,
+    relatedOrganizer: relatedOrganizerId,
+    relatedEvent: relatedEventId,
+    messages: [
+      {
+        sender: req.user?._id || undefined,
+        senderName: cleanName,
+        senderRole: req.user?.role || 'guest',
+        text: cleanMsg
+      }
+    ]
+  });
+
+  req.app?.get('io')?.emit('inquiry:created', createdInquiry);
+
+  const admins = await User.find({ role: ROLES.SUPER_ADMIN }).select('_id');
+  if (admins.length) {
+    await Notification.insertMany(
+      admins.map((adm) => ({
+        user: adm._id,
+        title: `New Contact Inquiry (${referenceId})`,
+        message: `${cleanName} (${cleanTopic}): ${cleanMsg.slice(0, 120)}`,
+        type: 'system',
+        link: '/admin/dashboard'
+      }))
+    );
+  }
+
+  await Promise.all([
+    sendEmail({
+      to: supportInbox,
+      subject: `[${referenceId}] Contact Inquiry (${cleanTopic}) — ${cleanName}`,
+      text: `Reference: ${referenceId}\nFrom: ${cleanName} (${cleanEmail})\nTopic: ${cleanTopic}\nBooking / Event Ref: ${cleanRef || 'None'}\n\nMessage:\n${cleanMsg}`
+    }).catch(() => {}),
+    sendEmail({
+      to: cleanEmail,
+      subject: `Eventra Support Received [${referenceId}]`,
+      text: `Hi ${cleanName},\n\nThank you for contacting Eventra India Support. Your inquiry (${cleanTopic}) has been logged under reference ${referenceId}.\n\nOur support team typically responds within 1 business day.\n\n— Eventra India Support Team`
+    }).catch(() => {})
+  ]);
+
+  res.status(201).json({
+    success: true,
+    referenceId,
+    message: `Your message has been sent (Reference: ${referenceId}). A confirmation has been queued for ${cleanEmail}.`
+  });
 });

@@ -3,7 +3,12 @@ import { env } from '../config/env.js';
 
 export function generateAccessToken(user) {
   return jwt.sign(
-    { sub: user._id.toString(), role: user.role, email: user.email },
+    {
+      sub: user._id.toString(),
+      role: user.role,
+      email: user.email,
+      tv: Number(user.tokenVersion || 0)
+    },
     env.jwtAccessSecret,
     { expiresIn: env.jwtAccessExpiresIn }
   );

@@ -8,8 +8,7 @@ import { useToast } from '../context/ToastContext.jsx';
 import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { EventCard } from '../components/events/EventCard.jsx';
 
-const CATEGORIES = [
-  'all',
+const DEFAULT_CATEGORIES = [
   'AI & Tech',
   'Design & Creative',
   'Startup & VC',
@@ -26,12 +25,12 @@ export function EventsExplorePage() {
   const { toast } = useToast();
 
   const [events, setEvents] = useState([]);
+  const [availableCategories, setAvailableCategories] = useState(DEFAULT_CATEGORIES);
   const [aiReasons, setAiReasons] = useState({});
   const [loading, setLoading] = useState(true);
   const [nlQuery, setNlQuery] = useState(initialQ);
   const [aiModeActive, setAiModeActive] = useState(false);
   const [category, setCategory] = useState('all');
-  const [mode, setMode] = useState('all');
   const [sortBy, setSortBy] = useState('soonest');
 
   const runAISearch = useCallback(async (queryText) => {
@@ -41,13 +40,21 @@ export function EventsExplorePage() {
         method: 'POST',
         body: { query: queryText }
       });
+      const now = Date.now();
       const reasonMap = {};
-      const matched = (res.results || []).map((r) => {
-        reasonMap[r.event._id] = r.reasons?.length
-          ? `${r.relevanceScore}% relevance • ${r.reasons[0]}`
-          : `${r.relevanceScore}% match`;
-        return r.event;
-      });
+      const matched = (res.results || [])
+        .filter(
+          (r) =>
+            r.event &&
+            !['draft', 'scheduled', 'completed', 'cancelled'].includes(r.event.status) &&
+            (!r.event.endDate || new Date(r.event.endDate).getTime() > now)
+        )
+        .map((r) => {
+          reasonMap[r.event._id] = r.reasons?.length
+            ? `${r.relevanceScore}% relevance • ${r.reasons[0]}`
+            : `${r.relevanceScore}% match`;
+          return r.event;
+        });
       setEvents(matched);
       setAiReasons(reasonMap);
       setAiModeActive(true);
@@ -63,12 +70,20 @@ export function EventsExplorePage() {
     try {
       const params = new URLSearchParams();
       if (category !== 'all') params.set('category', category);
-      if (mode !== 'all') params.set('mode', mode);
       const res = await apiRequest(`/events?${params.toString()}`);
       const now = Date.now();
       const activeOnly = (res.events || []).filter(
-        (ev) => !['draft', 'completed', 'cancelled'].includes(ev.status) && (!ev.endDate || new Date(ev.endDate).getTime() > now)
+        (ev) => !['draft', 'scheduled', 'completed', 'cancelled'].includes(ev.status) && (!ev.endDate || new Date(ev.endDate).getTime() > now)
       );
+      if (category === 'all') {
+        const dynamicCats = Array.from(
+          new Set([
+            ...DEFAULT_CATEGORIES,
+            ...activeOnly.map((ev) => String(ev.category || '').trim()).filter(Boolean)
+          ])
+        );
+        setAvailableCategories(dynamicCats);
+      }
       setEvents(activeOnly);
       setAiReasons({});
       setAiModeActive(false);
@@ -77,16 +92,17 @@ export function EventsExplorePage() {
     } finally {
       setLoading(false);
     }
-  }, [category, mode, toast]);
+  }, [category, toast]);
 
   useEffect(() => {
-    if (aiModeActive) return undefined;
     const pruneTimer = setInterval(() => {
       const now = Date.now();
-      setEvents((prev) => prev.filter((ev) => !ev.endDate || new Date(ev.endDate).getTime() > now));
+      setEvents((prev) =>
+        prev.filter((ev) => ev.status !== 'completed' && (!ev.endDate || new Date(ev.endDate).getTime() > now))
+      );
     }, 30000);
     return () => clearInterval(pruneTimer);
-  }, [aiModeActive]);
+  }, []);
 
   useEffect(() => {
     if (!socket) return;
@@ -98,8 +114,13 @@ export function EventsExplorePage() {
         fetchStandard();
       }
     };
+    const onPublished = () => fetchStandard();
     socket.on('events:expired', onExpired);
-    return () => socket.off('events:expired', onExpired);
+    socket.on('events:published', onPublished);
+    return () => {
+      socket.off('events:expired', onExpired);
+      socket.off('events:published', onPublished);
+    };
   }, [socket, fetchStandard]);
 
   useEffect(() => {
@@ -157,7 +178,7 @@ export function EventsExplorePage() {
               Curated Shows, Concerts &amp; Summits
             </h1>
             <p className="text-xs sm:text-sm text-[#6B6B73] mt-1">
-              Browse live and upcoming stages across India, or search past &amp; archived editions by name.
+              Discover live and upcoming concerts, summits &amp; venue experiences open across India.
             </p>
           </div>
           {aiModeActive && (
@@ -173,7 +194,7 @@ export function EventsExplorePage() {
             <input
               value={nlQuery}
               onChange={(e) => setNlQuery(e.target.value)}
-              placeholder='Search city, format, or show name...'
+              placeholder='Search city, venue, or show name...'
               className="glass-input w-full rounded-xl pl-10 pr-4 py-2.5 text-sm"
             />
           </div>
@@ -184,7 +205,7 @@ export function EventsExplorePage() {
 
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3 pt-3 border-t border-[#E4E4E7]">
           <div className="flex lg:flex-wrap gap-2 overflow-x-auto no-scrollbar pb-1 lg:pb-0 -mx-1 px-1">
-            {CATEGORIES.map((cat) => (
+            {['all', ...availableCategories].map((cat) => (
               <button
                 key={cat}
                 type="button"
@@ -206,16 +227,6 @@ export function EventsExplorePage() {
               <SlidersHorizontal className="w-3.5 h-3.5 text-[#065F46] sm:hidden" />
             </span>
             <SlidersHorizontal className="hidden sm:block w-4 h-4 text-[#71717A]" />
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value)}
-              className="glass-input rounded-xl px-3 py-2 text-xs font-medium w-full sm:w-auto"
-            >
-              <option value="all">All Formats</option>
-              <option value="hybrid">Hybrid</option>
-              <option value="in-person">In-Person</option>
-              <option value="virtual">Virtual</option>
-            </select>
             <select
               value={sortBy}
               onChange={(e) => setSortBy(e.target.value)}

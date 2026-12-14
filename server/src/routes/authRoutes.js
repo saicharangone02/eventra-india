@@ -9,6 +9,10 @@ import {
   resubmitKyc,
   getPartnerPlans,
   login,
+  loginOrganizer,
+  loginVendor,
+  loginStaff,
+  loginSuperAdmin,
   refresh,
   logout,
   getMe,
@@ -22,7 +26,10 @@ import {
   downloadStoredDocument,
   forgotPassword,
   verifyResetOtp,
-  resetPassword
+  resetPassword,
+  getStaffInviteInfo,
+  activateStaffInvite,
+  submitContactInquiry
 } from '../controllers/authController.js';
 import { protect, optionalAuth } from '../middleware/auth.js';
 
@@ -46,6 +53,7 @@ const otpLimiter = rateLimit({
 
 router.get('/roles', getRolesMatrix);
 router.get('/plans', getPartnerPlans);
+router.post('/contact', otpLimiter, optionalAuth, submitContactInquiry);
 router.post('/send-registration-otp', otpLimiter, sendRegistrationOtp);
 router.post('/verify-registration-otp', otpLimiter, verifyRegistrationOtp);
 router.post('/register', authLimiter, register);
@@ -58,6 +66,13 @@ router.get('/documents/:id/download', protect, downloadStoredDocument);
 router.post('/upload-media', protect, uploadMediaToS3);
 router.get('/media/*', serveMediaFromS3);
 router.post('/login', authLimiter, login);
+router.post('/login/user', authLimiter, login);
+router.post('/login/organizer', authLimiter, loginOrganizer);
+router.post('/login/vendor', authLimiter, loginVendor);
+router.post('/login/staff', authLimiter, loginStaff);
+router.post('/login/admin', authLimiter, loginSuperAdmin);
+router.get('/staff/invite/:token', otpLimiter, getStaffInviteInfo);
+router.post('/staff/activate', authLimiter, activateStaffInvite);
 router.post('/forgot-password', otpLimiter, forgotPassword);
 router.post('/verify-reset-otp', otpLimiter, verifyResetOtp);
 router.post('/reset-password', otpLimiter, resetPassword);

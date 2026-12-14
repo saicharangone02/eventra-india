@@ -118,7 +118,7 @@ export function CommandPalette({ open, onClose, onOpenCopilot }) {
                     <button onClick={() => go(`/events/${ev._id}`)} className="text-left flex-1 cursor-pointer">
                       <p className="text-sm font-semibold text-[#18181B]">{ev.title}</p>
                       <p className="text-[11px] text-[#71717A]">
-                        {ev.category} • {ev.venue?.city} • {ev.mode}
+                        {ev.category} • {ev.venue?.city} • In-Person
                       </p>
                     </button>
                     <button

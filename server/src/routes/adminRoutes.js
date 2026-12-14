@@ -13,7 +13,9 @@ import {
   releaseOrganizerEscrow,
   getAdminFinancialHub,
   adminAssignPartnerPlan,
-  adminReleaseVendorPayout
+  adminReleaseVendorPayout,
+  listContactInquiries,
+  updateContactInquiryStatus
 } from '../controllers/adminController.js';
 import { protect, authorize } from '../middleware/auth.js';
 import { ROLES } from '../constants/roles.js';
@@ -34,6 +36,8 @@ router.patch('/events/:id/moderate', moderateEvent);
 router.get('/config', getPlatformConfig);
 router.patch('/config', updatePlatformConfig);
 router.get('/financial-hub', getAdminFinancialHub);
+router.get('/inquiries', listContactInquiries);
+router.patch('/inquiries/:id', updateContactInquiryStatus);
 router.post('/vendors/:taskId/release-payout', adminReleaseVendorPayout);
 router.post('/treasury/release', releaseOrganizerEscrow);
 

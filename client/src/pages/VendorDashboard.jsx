@@ -11,7 +11,7 @@ import { GlassCard, NeonButton, StatCard, StatusBadge } from '../components/ui/G
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
 import { VendorMessageDrawer } from '../components/vendors/VendorMessageDrawer.jsx';
-import { formatINR, readValidatedUploadFile } from '../utils/format.js';
+import { formatINR, getProposalWindowStatus, readValidatedUploadFile } from '../utils/format.js';
 import { downloadSowContractPDF } from '../utils/pdfGenerators.js';
 
 export function VendorDashboard() {
@@ -19,8 +19,9 @@ export function VendorDashboard() {
   const { toast } = useToast();
   const [tasks, setTasks] = useState([]);
   const [rfps, setRfps] = useState([]);
-  const [vendorPlans, setVendorPlans] = useState([]);
+  const [vendorCommissionPct, setVendorCommissionPct] = useState(4);
   const [loading, setLoading] = useState(true);
+  const [nowTick, setNowTick] = useState(Date.now());
   const [tab, setTab] = useState('rfps');
   const [pendingOrder, setPendingOrder] = useState(null);
   const [activeThreadTask, setActiveThreadTask] = useState(null);
@@ -46,7 +47,7 @@ export function VendorDashboard() {
       ]);
       setTasks(tRes.tasks || []);
       setRfps(rfpRes.rfps || []);
-      setVendorPlans(plRes.vendorPlans || []);
+      setVendorCommissionPct(plRes.vendorFacilitationFeePercent ?? 4);
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -57,6 +58,11 @@ export function VendorDashboard() {
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  useEffect(() => {
+    const t = setInterval(() => setNowTick(Date.now()), 10000);
+    return () => clearInterval(t);
+  }, []);
 
   const handlePayWithRazorpay = async (task) => {
     try {
@@ -223,9 +229,8 @@ export function VendorDashboard() {
       onTabChange={setTab}
       navItems={[
         { id: 'rfps', label: 'RFPs & Escrow Milestones', icon: FileText, badge: rfps.length },
-        { id: 'contracts', label: 'Work Orders & Booths', icon: Building2, badge: directAndBoothTasks.length },
-        { id: 'verification', label: 'Verification & Bank', icon: ShieldCheck },
-        { id: 'plans', label: 'Partner Membership', icon: Landmark }
+        { id: 'contracts', label: 'Direct Work Orders', icon: Building2, badge: directAndBoothTasks.length },
+        { id: 'verification', label: 'Verification & Bank', icon: ShieldCheck }
       ]}
     >
       {/* Non-blocking Admin Re-KYC Update Alert */}
@@ -261,7 +266,7 @@ export function VendorDashboard() {
           icon={DollarSign}
           label="Cleared Payouts"
           value={formatINR(clearedWalletBalance)}
-          subtext="Released after Organizer sign-off"
+          subtext={`₹0 Subscription • ${vendorCommissionPct}% Admin Commission`}
           accent="emerald"
         />
         <StatCard
@@ -273,12 +278,37 @@ export function VendorDashboard() {
         />
         <StatCard
           icon={Building2}
-          label="Booths & Work Orders"
+          label="Direct Work Orders"
           value={directAndBoothTasks.length}
-          subtext="Direct assignments & spaces"
+          subtext="Organiser pays you on completion"
           accent="violet"
         />
       </div>
+
+      {/* Crystal-Clear Organiser -> Vendor Payment Flow Banner */}
+      <GlassCard className="p-4 bg-[#ECFDF5]/60 border-[#A7F3D0] space-y-2">
+        <p className="text-xs font-bold text-[#065F46]">
+          How Eventra Vendor Contracting Works — Organisers Pay You for Work Delivered
+        </p>
+        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px] text-[#18181B]">
+          <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7]">
+            <span className="font-mono font-bold text-[#065F46]">1. Bid / Accept</span>
+            <p className="text-[#71717A] mt-0.5">Submit quote on Open RFPs or accept a Direct Work Order.</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7]">
+            <span className="font-mono font-bold text-[#065F46]">2. Escrow Funded</span>
+            <p className="text-[#71717A] mt-0.5">Organiser locks contract budget in Admin Escrow before work starts.</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7]">
+            <span className="font-mono font-bold text-[#065F46]">3. Deliver &amp; Request</span>
+            <p className="text-[#71717A] mt-0.5">Update milestones, upload proof &amp; click Request Payment.</p>
+          </div>
+          <div className="p-2.5 rounded-xl bg-white border border-[#E4E4E7]">
+            <span className="font-mono font-bold text-[#065F46]">4. Cleared Payout</span>
+            <p className="text-[#71717A] mt-0.5">Organiser approves sign-off &amp; releases payment to your bank.</p>
+          </div>
+        </div>
+      </GlassCard>
 
       {/* TAB 1: REAL-WORLD RFP TENDERING, DELIVERABLES & ORGANIZER COMMUNICATION */}
       {tab === 'rfps' && (
@@ -294,7 +324,7 @@ export function VendorDashboard() {
 
           {rfps.length === 0 ? (
             <div className="p-8 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-center text-xs text-[#71717A]">
-              No Organizer RFPs available yet. Check &quot;Work Orders &amp; Booths&quot; for direct assignments or reserve an Exhibition Booth.
+              No Organizer RFPs available yet. Check &quot;Direct Work Orders&quot; for organiser-assigned contracts.
             </div>
           ) : (
             <div className="space-y-4">
@@ -302,6 +332,7 @@ export function VendorDashboard() {
                 const draft = bidDrafts[rfp._id] || {};
                 const dDraft = deliveryDrafts[rfp._id] || {};
                 const displayClauses = draft.clauses || rfp.sowClauses || [];
+                const win = getProposalWindowStatus(rfp, nowTick);
                 const statusColor =
                   rfp.rfpStatus === 'released'
                     ? 'emerald'
@@ -319,6 +350,9 @@ export function VendorDashboard() {
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <StatusBadge color={statusColor}>{rfp.rfpStatus.replace(/_/g, ' ').toUpperCase()}</StatusBadge>
+                          {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && (
+                            <StatusBadge color={win.badgeColor}>{win.badgeLabel}</StatusBadge>
+                          )}
                           <StatusBadge color="slate">{rfp.boothCode}</StatusBadge>
                           <StatusBadge color="slate">{rfp.shopCategory}</StatusBadge>
                         </div>
@@ -326,6 +360,11 @@ export function VendorDashboard() {
                         <p className="text-xs text-[#71717A]">
                           Event: <strong className="text-[#18181B]">{rfp.event?.title}</strong> • Organizer: {rfp.organizer?.organization || rfp.organizer?.name}
                         </p>
+                        {(rfp.proposalOpensAt || rfp.proposalDeadline) && (
+                          <p className="text-[11px] font-mono text-[#71717A] mt-0.5">
+                            Dedicated Proposal Window: {rfp.proposalOpensAt ? new Date(rfp.proposalOpensAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : 'Open'} – {rfp.proposalDeadline ? new Date(rfp.proposalDeadline).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : 'Event Start'}
+                          </p>
+                        )}
                       </div>
                       <div className="text-right font-mono">
                         <p className="text-xs text-[#71717A]">
@@ -363,7 +402,14 @@ export function VendorDashboard() {
                       </div>
                     )}
 
-                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && (
+                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && !win.isOpen && (
+                      <div className="p-4 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] space-y-1">
+                        <p className="font-bold">Dedicated Proposal Submission Window Locked</p>
+                        <p>{win.message}</p>
+                      </div>
+                    )}
+
+                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && win.isOpen && (
                       <form onSubmit={(e) => handleBidRfp(e, rfp)} className="p-4 rounded-xl bg-white border border-[#E4E4E7] space-y-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="font-bold text-[#18181B]">
@@ -539,14 +585,14 @@ export function VendorDashboard() {
         </GlassCard>
       )}
 
-      {/* TAB 2: DIRECT WORK ORDERS & EXHIBITION BOOTH AGREEMENTS */}
+      {/* TAB 2: DIRECT SERVICE WORK ORDERS (ORGANISER PAYS VENDOR) */}
       {tab === 'contracts' && (
         <GlassCard className="p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 className="text-xl font-bold text-[#18181B] font-display">Assigned Work Orders &amp; Exhibition Booths</h2>
+              <h2 className="text-xl font-bold text-[#18181B] font-display">Assigned Direct Work Orders (Organiser Pays You)</h2>
               <p className="text-xs text-[#71717A]">
-                Update live production progress, message the Organizer directly, and pay booth space invoices via Razorpay Checkout.
+                Review scope terms, accept assigned work orders, update live milestone progress, and request payout release directly from the Organiser.
               </p>
             </div>
           </div>
@@ -555,13 +601,12 @@ export function VendorDashboard() {
             <div className="h-40 rounded-2xl bg-[#FAF9F6] animate-pulse" />
           ) : directAndBoothTasks.length === 0 ? (
             <div className="p-8 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] text-center space-y-3">
-              <p className="text-sm text-[#71717A]">No direct work orders or exhibition booths assigned yet. Organizers issue exhibitor spaces and vendor work orders directly or via Open RFPs.</p>
+              <p className="text-sm text-[#71717A]">No direct work orders assigned yet. Organizers hire verified vendors directly here or via Open RFPs.</p>
             </div>
           ) : (
             <div className="space-y-4">
               {directAndBoothTasks.map((t) => {
                 const isInbound = t.contractType !== 'service_payout';
-                const unpaidInvoice = isInbound && (t.paymentStatus === 'invoice_sent' || t.paymentStatus === 'unpaid');
                 const netAmount = t.netPayableAmount || t.sponsorshipValue;
 
                 return (
@@ -570,10 +615,10 @@ export function VendorDashboard() {
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
                           <StatusBadge color={isInbound ? 'amber' : 'cyan'}>
-                            {isInbound ? 'Exhibition Booth' : 'Organizer Work Order'}
+                            {isInbound ? 'Optional Stall Lease' : 'Work Order (Organiser Pays You)'}
                           </StatusBadge>
                           <StatusBadge color="violet">{t.boothCode}</StatusBadge>
-                          <StatusBadge color={t.paymentStatus === 'paid' || t.paymentStatus === 'settled' ? 'emerald' : 'rose'}>
+                          <StatusBadge color={t.paymentStatus === 'paid' || t.paymentStatus === 'settled' ? 'emerald' : 'amber'}>
                             {t.paymentStatus.replace(/_/g, ' ')}
                           </StatusBadge>
                         </div>
@@ -585,7 +630,7 @@ export function VendorDashboard() {
 
                       <div className="text-right space-y-0.5 font-mono">
                         <p className="text-xs text-[#71717A]">
-                          {isInbound ? 'Total Space & Setup (Incl. 18% GST)' : 'Contract Payout (Incl. GST, net TDS)'}
+                          {isInbound ? 'Floor Space Fee' : 'Receivable Payout (Incl. GST, net TDS)'}
                         </p>
                         <p className="text-xl font-bold text-[#065F46]">{formatINR(netAmount)}</p>
                         <p className="text-[11px] text-[#71717A]">{t.invoiceNumber}</p>
@@ -595,15 +640,15 @@ export function VendorDashboard() {
                     {t.vendorAcceptanceStatus === 'pending' && (
                       <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
                         <div>
-                          <p className="font-bold text-[#065F46]">New Assignment Pending Your Acceptance</p>
-                          <p className="text-[#065F46]/80">Review deliverables &amp; SOW before confirming booth/work commitment.</p>
+                          <p className="font-bold text-[#065F46]">New Work Order Pending Your Acceptance</p>
+                          <p className="text-[#065F46]/80">Review deliverables &amp; SOW terms. The organiser pays your payout upon completion.</p>
                         </div>
                         <div className="flex gap-2">
                           <NeonButton size="sm" variant="rose" onClick={() => handleRespondContract(t._id, 'decline')}>
                             <XCircle className="w-3.5 h-3.5" /> Decline
                           </NeonButton>
                           <NeonButton size="sm" variant="emerald" onClick={() => handleRespondContract(t._id, 'accept')}>
-                            <CheckCircle2 className="w-3.5 h-3.5" /> Accept Assignment
+                            <CheckCircle2 className="w-3.5 h-3.5" /> Accept Work Order
                           </NeonButton>
                         </div>
                       </div>
@@ -619,7 +664,7 @@ export function VendorDashboard() {
                             className="glass-input rounded-xl px-3 py-1.5 font-mono text-xs"
                           />
                           {t.payoutRequestStatus === 'requested' && (
-                            <StatusBadge color="amber">Payout Requested ({t.vendorInvoiceRef})</StatusBadge>
+                            <StatusBadge color="amber">Payment Requested ({t.vendorInvoiceRef})</StatusBadge>
                           )}
                         </div>
                         <NeonButton
@@ -629,18 +674,7 @@ export function VendorDashboard() {
                           onClick={() => handleRequestPayout(t._id, t.invoiceNumber)}
                         >
                           <Send className="w-3.5 h-3.5" />
-                          {t.payoutRequestStatus === 'requested' ? 'Requested' : 'Request Work Order Payment'}
-                        </NeonButton>
-                      </div>
-                    )}
-
-                    {unpaidInvoice && (
-                      <div className="p-4 rounded-xl bg-white border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
-                        <p className="text-xs text-[#71717A]">
-                          Confirm booth allocation and floor electrical load by completing invoice payment.
-                        </p>
-                        <NeonButton size="sm" variant="emerald" onClick={() => handlePayWithRazorpay(t)}>
-                          <CreditCard className="w-3.5 h-3.5" /> Pay {formatINR(netAmount)}
+                          {t.payoutRequestStatus === 'requested' ? 'Payment Requested' : 'Request Payment from Organiser'}
                         </NeonButton>
                       </div>
                     )}
@@ -778,105 +812,6 @@ export function VendorDashboard() {
             </form>
           </GlassCard>
         </div>
-      )}
-
-      {/* TAB 3: PARTNER MEMBERSHIP */}
-      {tab === 'plans' && (
-        <GlassCard className="p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold text-[#18181B] font-display">Vendor Partner Membership &amp; Upgrade</h2>
-              <p className="text-xs text-[#71717A]">
-                Upgrade your package anytime by paying only the remaining difference over your active plan (+ 18% GST).
-              </p>
-            </div>
-            {user?.partnerPlan?.status === 'active' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <StatusBadge color="emerald">Active: {user.partnerPlan.planName}</StatusBadge>
-                <StatusBadge color="amber">
-                  {user.partnerPlan.commissionPercent ?? 4}% facilitation cut • Up to {user.partnerPlan.maxEvents ?? 10} contracts
-                </StatusBadge>
-              </div>
-            )}
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {vendorPlans.map((plan) => {
-              const currentBasePrice =
-                user?.partnerPlan?.status === 'active'
-                  ? Number(
-                      user.partnerPlan.basePrice ||
-                        vendorPlans.find((p) => p.key === user.partnerPlan.planKey)?.price ||
-                        0
-                    )
-                  : 0;
-              const isCurrent = user?.partnerPlan?.planKey === plan.key && user?.partnerPlan?.status === 'active';
-              const isDowngrade = user?.partnerPlan?.status === 'active' && !isCurrent && plan.price < currentBasePrice;
-              const upgradeCredit = user?.partnerPlan?.status === 'active' && !isCurrent && !isDowngrade ? Math.min(plan.price, currentBasePrice) : 0;
-              const remainingSubtotal = Math.max(0, plan.price - upgradeCredit);
-              const gst = Math.round(remainingSubtotal * 0.18);
-              const total = remainingSubtotal + gst;
-              return (
-                <div
-                  key={plan.key}
-                  className={`p-5 rounded-2xl border space-y-4 flex flex-col justify-between ${
-                    isCurrent ? 'bg-[#ECFDF5] border-[#A7F3D0]' : 'bg-[#FAF9F6] border-[#E4E4E7]'
-                  }`}
-                >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-bold text-[#18181B] font-display">{plan.name}</h3>
-                      <StatusBadge color="amber">{plan.commissionPercent}% facilitation cut</StatusBadge>
-                    </div>
-                    <div>
-                      <p className="text-2xl font-bold text-[#065F46] font-mono">
-                        {formatINR(plan.price)} <span className="text-xs font-normal text-[#71717A]">/ {plan.billingCycle}</span>
-                      </p>
-                      {upgradeCredit > 0 && (
-                        <p className="text-[11px] font-mono text-[#065F46] mt-0.5">
-                          Current Plan Credit: -{formatINR(upgradeCredit)} &rarr; Upgrade Remaining: {formatINR(remainingSubtotal)} + 18% GST
-                        </p>
-                      )}
-                    </div>
-                    <ul className="space-y-1.5 text-xs text-[#71717A] pt-2">
-                      {(plan.features || []).map((f) => (
-                        <li key={f} className="flex items-start gap-1.5">
-                          <CheckCircle2 className="w-3.5 h-3.5 text-[#065F46] shrink-0 mt-0.5" />
-                          <span>{f}</span>
-                        </li>
-                      ))}
-                    </ul>
-                  </div>
-                  <NeonButton
-                    size="sm"
-                    variant={isCurrent || isDowngrade ? 'glass' : 'emerald'}
-                    disabled={isCurrent || isDowngrade}
-                    onClick={async () => {
-                      try {
-                        const ord = await apiRequest('/payments/create-order', {
-                          method: 'POST',
-                          body: { planKey: plan.key, paymentMethod: 'razorpay' }
-                        });
-                        setPendingOrder(ord);
-                      } catch (err) {
-                        toast(err.message, 'error');
-                      }
-                    }}
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    {isCurrent
-                      ? 'Current Active Plan'
-                      : isDowngrade
-                        ? 'Included Below Current Tier'
-                        : upgradeCredit > 0
-                          ? `Upgrade Remaining ${formatINR(total)}`
-                          : `Activate ${formatINR(total)}`}
-                  </NeonButton>
-                </div>
-              );
-            })}
-          </div>
-        </GlassCard>
       )}
 
       <PaymentGatewayModal

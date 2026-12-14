@@ -4,23 +4,45 @@ import {
   Wand2, Plus, QrCode, TrendingUp, DollarSign, Ticket, Users,
   Megaphone, Trash2, ArrowUpRight, Sparkles, Building2, Armchair,
   UserPlus, Shield, Landmark, CreditCard, CheckCircle2, BarChart3,
-  Download, FileText, Radio, MessageSquare, Link2, AlertTriangle, Upload, Mail, Send, KeyRound,
-  Copy, Layers
+  Download, FileText, Radio, MessageSquare, Link2, AlertTriangle, Upload, Mail, Send,
+  Copy, Layers, Edit3, Lock, CalendarClock, Tag, Banknote, Ban, Activity, ToggleLeft, ToggleRight
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useSocket } from '../context/SocketContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { GlassCard, NeonButton, StatCard, StatusBadge, Modal } from '../components/ui/GlassUI.jsx';
-import { PasswordInput } from '../components/ui/PasswordInput.jsx';
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
 import { AIArchitectModal } from '../components/ai/AIArchitectModal.jsx';
 import { CameraQRScanner } from '../components/events/CameraQRScanner.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
 import { VendorMessageDrawer } from '../components/vendors/VendorMessageDrawer.jsx';
+import { ComplaintThreadDrawer } from '../components/support/ComplaintThreadDrawer.jsx';
 import { RevenueBarChart, CapacityRing, VelocityAreaChart } from '../components/charts/AnalyticsCharts.jsx';
-import { formatINR, EVENT_IMAGE_PRESETS, isEventLiveNow, getEventLifecycle, readValidatedUploadFile } from '../utils/format.js';
+import {
+  formatINR,
+  EVENT_IMAGE_PRESETS,
+  isEventLiveNow,
+  getEventLifecycle,
+  hasEventBeenPublished,
+  getPublishStatus,
+  toDateTimeLocalValue,
+  PUBLISHED_EDIT_LOCK_MESSAGE,
+  getProposalWindowStatus,
+  readValidatedUploadFile
+} from '../utils/format.js';
 import { downloadAnalyticsCSV, downloadAnalyticsPDF, downloadSowContractPDF, downloadTicketPDF } from '../utils/pdfGenerators.js';
+
+const STAFF_PERMISSION_OPTIONS = [
+  { key: 'on_location_booking', label: 'On-Location Ticket Booking' },
+  { key: 'cash_collection', label: 'Cash Collection' },
+  { key: 'cash_confirmation', label: 'Cash Payment Confirmation' },
+  { key: 'qr_verification', label: 'QR Code Verification' },
+  { key: 'attendance_management', label: 'Attendance Management' },
+  { key: 'view_bookings', label: 'View Assigned Bookings' }
+];
+
+const ALL_STAFF_PERM_KEYS = STAFF_PERMISSION_OPTIONS.map((p) => p.key);
 
 export function OrganizerDashboard() {
   const { user, refreshUser } = useAuth();
@@ -41,13 +63,15 @@ export function OrganizerDashboard() {
   const [generatedBlueprint, setGeneratedBlueprint] = useState(null);
 
   const [createOpen, setCreateOpen] = useState(false);
+  const [editingEventId, setEditingEventId] = useState(null);
+  const [nowTick, setNowTick] = useState(() => Date.now());
   const [announceOpen, setAnnounceOpen] = useState(false);
   const [pricingModal, setPricingModal] = useState(null);
   const [seatDesignerEvent, setSeatDesignerEvent] = useState(null);
   const [seatDraft, setSeatDraft] = useState({
-    enabled: true,
-    stageLabel: 'MAIN STAGE • PROSCENIUM',
-    layoutType: 'theater',
+    enabled: false,
+    stageLabel: '',
+    layoutType: 'custom',
     sections: []
   });
 
@@ -74,27 +98,46 @@ export function OrganizerDashboard() {
     d.setMinutes(0, 0, 0);
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   })();
+  const defaultPublishStr = (() => {
+    const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    d.setMinutes(0, 0, 0);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  })();
+  const defaultProposalOpenStr = (() => {
+    const d = new Date();
+    d.setSeconds(0, 0);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  })();
+  const defaultProposalCloseStr = (() => {
+    const d = new Date(Date.now() + 5 * 24 * 60 * 60 * 1000);
+    d.setMinutes(0, 0, 0);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  })();
 
-  const [newEvent, setNewEvent] = useState({
+  const lockedVenue = user?.assignedVenue?.name ? user.assignedVenue : null;
+
+  const makeBlankEventForm = () => ({
     title: '',
     tagline: '',
     description: '',
     category: 'AI & Tech',
-    mode: 'hybrid',
-    venueName: 'BIEC Convention Hall',
-    city: 'Bengaluru',
+    mode: 'in-person',
+    status: 'draft',
+    publishedAt: defaultPublishStr,
+    venueName: lockedVenue?.name || '',
+    city: lockedVenue?.city || '',
+    venueAddress: lockedVenue?.address || '',
     startDate: defaultStartStr,
     endDate: defaultEndStr,
-    tierName: 'Standard Delegate',
-    tierPrice: 2499,
-    tierCapacity: 250,
-    seatSections: [
-      { name: 'Executive VIP', color: 'amber', price: 6999, rowLabelsText: 'A, B', seatsPerRow: 10 },
-      { name: 'Prime Orchestra', color: 'cyan', price: 2999, rowLabelsText: 'C, D, E', seatsPerRow: 12 },
-      { name: 'Balcony Tier', color: 'violet', price: 1499, rowLabelsText: 'F, G', seatsPerRow: 12 }
-    ],
+    seatEnabled: false,
+    stageLabel: '',
+    layoutType: 'custom',
+    customTiers: [{ name: '', price: 0, capacity: 100 }],
+    seatSections: [],
     coverImage: EVENT_IMAGE_PRESETS[0].url
   });
+
+  const [newEvent, setNewEvent] = useState(() => makeBlankEventForm());
 
   const [announceForm, setAnnounceForm] = useState({ eventId: '', title: '', message: '' });
   const [vendorForm, setVendorForm] = useState({
@@ -115,10 +158,22 @@ export function OrganizerDashboard() {
     deliverableTitle: '',
     shopCategory: 'Stage & Acoustic AV Production',
     budgetEstimate: 120000,
-    deliverableNotes: ''
+    deliverableNotes: '',
+    proposalOpensAt: defaultProposalOpenStr,
+    proposalDeadline: defaultProposalCloseStr
   });
 
+  const [rfpWindowDrafts, setRfpWindowDrafts] = useState({});
   const [activeThreadTask, setActiveThreadTask] = useState(null);
+  const [orgInquiries, setOrgInquiries] = useState([]);
+  const [activeComplaint, setActiveComplaint] = useState(null);
+  const [complaintForm, setComplaintForm] = useState({
+    eventId: '',
+    topic: 'Customer Complaint / Dispute',
+    priority: 'high',
+    message: ''
+  });
+  const [submittingComplaint, setSubmittingComplaint] = useState(false);
   const [revisionDrafts, setRevisionDrafts] = useState({});
   const [orgTreasury, setOrgTreasury] = useState(null);
   const [orgPlans, setOrgPlans] = useState([]);
@@ -151,32 +206,70 @@ export function OrganizerDashboard() {
   });
   const [staffModalOpen, setStaffModalOpen] = useState(false);
   const [mailStaffTarget, setMailStaffTarget] = useState(null);
-  const [mailStaffForm, setMailStaffForm] = useState({
-    resetPassword: true,
-    temporaryPassword: '',
-    customMessage: ''
-  });
+  const [mailStaffForm, setMailStaffForm] = useState({ customMessage: '' });
   const [mailingStaff, setMailingStaff] = useState(false);
   const [lastMailedResult, setLastMailedResult] = useState(null);
+  const [staffActivity, setStaffActivity] = useState([]);
+  const [editingStaffTarget, setEditingStaffTarget] = useState(null);
+  const [editingStaffForm, setEditingStaffForm] = useState({
+    staffRole: 'Gate Check-In Officer',
+    assignedGate: '',
+    shiftStart: '08:00',
+    shiftEnd: '18:00',
+    status: 'active',
+    permissions: [...ALL_STAFF_PERM_KEYS]
+  });
   const [staffForm, setStaffForm] = useState({
     mode: 'new',
     eventId: '',
     existingStaffId: '',
     name: '',
     email: '',
-    password: '',
     phone: '',
     staffRole: 'Gate Check-In Officer',
     assignedGate: 'Gate A - Main Entry',
     shiftStart: '08:00',
     shiftEnd: '18:00',
     counterNotes: '',
+    permissions: [...ALL_STAFF_PERM_KEYS],
     sendEmailNow: true
+  });
+
+  // Event-specific Coupons state
+  const [eventCoupons, setEventCoupons] = useState([]);
+  const [couponsLoading, setCouponsLoading] = useState(false);
+  const [savingCoupon, setSavingCoupon] = useState(false);
+  const [couponForm, setCouponForm] = useState({
+    code: '',
+    title: '',
+    description: '',
+    discountType: 'percentage',
+    discountValue: 15,
+    minBookingAmount: 0,
+    maxDiscountAmount: 0,
+    maxUses: 100,
+    perUserLimit: 1,
+    startsAt: '',
+    expiresAt: '',
+    active: true
+  });
+
+  // Cash vs Online Collections state
+  const [collectionsReport, setCollectionsReport] = useState(null);
+  const [collectionsLoading, setCollectionsLoading] = useState(false);
+  const [confirmingCashId, setConfirmingCashId] = useState('');
+  const [collectionFilters, setCollectionFilters] = useState({
+    eventId: '',
+    method: 'all',
+    status: 'all',
+    staffId: '',
+    from: '',
+    to: ''
   });
 
   const loadAll = useCallback(async () => {
     try {
-      const [evRes, anRes, vdRes, vtRes, rfpRes, stRes, trRes, bulkRes] = await Promise.all([
+      const [evRes, anRes, vdRes, vtRes, rfpRes, stRes, trRes, bulkRes, inqRes] = await Promise.all([
         apiRequest('/events?organizer=me&status=all'),
         apiRequest('/events/analytics/summary'),
         apiRequest('/vendors/directory'),
@@ -184,9 +277,17 @@ export function OrganizerDashboard() {
         apiRequest('/vendors/rfps'),
         apiRequest('/staff/roster'),
         apiRequest('/payments/organizer/treasury'),
-        apiRequest('/tickets/bulk-history').catch(() => ({ batches: [], organizerId: user?.organizerId || '' }))
+        apiRequest('/tickets/bulk-history').catch(() => ({ batches: [], organizerId: user?.organizerId || '' })),
+        apiRequest('/inquiries/organizer/my').catch(() => ({ inquiries: [] }))
       ]);
-      const evList = evRes.events || [];
+      const rawEvents = evRes.events || [];
+      const nowMs = Date.now();
+      const evList = rawEvents.filter(
+        (ev) =>
+          (!user?._id || String(ev.organizer?._id || ev.organizer) === String(user._id)) &&
+          ev.status !== 'completed' &&
+          (!ev.endDate || new Date(ev.endDate).getTime() > nowMs)
+      );
       setEvents(evList);
       setAnalytics(anRes);
       setVendors(vdRes.vendors || []);
@@ -198,6 +299,7 @@ export function OrganizerDashboard() {
       setOrgPlans(trRes.plans || []);
       setPayoutHistory(trRes.payoutHistory || []);
       setBulkBatches(bulkRes?.batches || []);
+      setOrgInquiries(inqRes?.inquiries || []);
       const resolvedOrgCode = bulkRes?.organizerId || user?.organizerId || '';
       if (resolvedOrgCode) {
         setBulkOrganizerCode(resolvedOrgCode);
@@ -251,10 +353,57 @@ export function OrganizerDashboard() {
     }
   }, []);
 
+  const loadEventCoupons = useCallback(async (evId) => {
+    if (!evId) {
+      setEventCoupons([]);
+      return;
+    }
+    setCouponsLoading(true);
+    try {
+      const res = await apiRequest(`/events/${evId}/promos`);
+      setEventCoupons(res.promoCodes || []);
+    } catch {
+      setEventCoupons([]);
+    } finally {
+      setCouponsLoading(false);
+    }
+  }, []);
+
+  const loadStaffActivity = useCallback(async () => {
+    try {
+      const res = await apiRequest('/staff/activity');
+      setStaffActivity(res.logs || []);
+    } catch {
+      setStaffActivity([]);
+    }
+  }, []);
+
+  const loadCollectionsReport = useCallback(async () => {
+    setCollectionsLoading(true);
+    try {
+      const q = new URLSearchParams();
+      if (collectionFilters.eventId) q.set('eventId', collectionFilters.eventId);
+      if (collectionFilters.method && collectionFilters.method !== 'all') q.set('method', collectionFilters.method);
+      if (collectionFilters.status && collectionFilters.status !== 'all') q.set('status', collectionFilters.status);
+      if (collectionFilters.staffId) q.set('staffId', collectionFilters.staffId);
+      if (collectionFilters.from) q.set('from', collectionFilters.from);
+      if (collectionFilters.to) q.set('to', collectionFilters.to);
+      const res = await apiRequest(`/payments/organizer/collections?${q.toString()}`);
+      setCollectionsReport(res);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setCollectionsLoading(false);
+    }
+  }, [collectionFilters, toast]);
+
   useEffect(() => {
     if ((tab === 'checkin' || tab === 'guests') && selectedEventId) loadAttendees(selectedEventId);
     if (tab === 'polls' && selectedEventId) loadPolls(selectedEventId);
-  }, [tab, selectedEventId, loadAttendees, loadPolls]);
+    if (tab === 'coupons' && selectedEventId) loadEventCoupons(selectedEventId);
+    if (tab === 'staff') loadStaffActivity();
+    if (tab === 'collections') loadCollectionsReport();
+  }, [tab, selectedEventId, loadAttendees, loadPolls, loadEventCoupons, loadStaffActivity, loadCollectionsReport]);
 
   useEffect(() => {
     if (tab !== 'polls' || !selectedEventId) return undefined;
@@ -266,6 +415,22 @@ export function OrganizerDashboard() {
     }, 10000);
     return () => clearInterval(liveCheckTimer);
   }, [tab, selectedEventId, events]);
+
+  useEffect(() => {
+    const clock = setInterval(() => setNowTick(Date.now()), 10000);
+    return () => clearInterval(clock);
+  }, []);
+
+  useEffect(() => {
+    if (!socket) return undefined;
+    const onEventsSync = () => loadAll();
+    socket.on('events:published', onEventsSync);
+    socket.on('events:expired', onEventsSync);
+    return () => {
+      socket.off('events:published', onEventsSync);
+      socket.off('events:expired', onEventsSync);
+    };
+  }, [socket, loadAll]);
 
   useEffect(() => {
     if (!socket || !selectedEventId) return;
@@ -394,6 +559,50 @@ export function OrganizerDashboard() {
     }
   };
 
+  const openCreateEvent = () => {
+    setEditingEventId(null);
+    setNewEvent(makeBlankEventForm());
+    setCreateOpen(true);
+  };
+
+  const openEditEvent = (ev) => {
+    if (hasEventBeenPublished(ev)) {
+      toast(PUBLISHED_EDIT_LOCK_MESSAGE, 'error');
+      loadAll();
+      return;
+    }
+    setEditingEventId(ev._id);
+    setNewEvent({
+      title: ev.title || '',
+      tagline: ev.tagline || '',
+      description: ev.description || '',
+      category: ev.category || 'AI & Tech',
+      mode: 'in-person',
+      status: getPublishStatus(ev),
+      publishedAt: toDateTimeLocalValue(ev.publishedAt) || defaultPublishStr,
+      venueName: ev.venue?.name || '',
+      city: ev.venue?.city || '',
+      venueAddress: ev.venue?.address || '',
+      startDate: toDateTimeLocalValue(ev.startDate) || defaultStartStr,
+      endDate: toDateTimeLocalValue(ev.endDate) || defaultEndStr,
+      seatEnabled: Boolean(ev.seatMap?.enabled),
+      stageLabel: ev.seatMap?.stageLabel || '',
+      layoutType: ev.seatMap?.layoutType || 'custom',
+      customTiers: (ev.ticketTiers || []).length
+        ? ev.ticketTiers.map((t) => ({ name: t.name, price: Number(t.price) || 0, capacity: Number(t.capacity) || 100 }))
+        : [{ name: '', price: 0, capacity: 100 }],
+      seatSections: (ev.seatMap?.sections || []).map((s) => ({
+        name: s.name || '',
+        color: s.color || 'cyan',
+        price: Number(s.price) || 0,
+        rowLabelsText: (s.rowLabels || []).join(', '),
+        seatsPerRow: Number(s.seatsPerRow) || 10
+      })),
+      coverImage: ev.coverImage || EVENT_IMAGE_PRESETS[0].url
+    });
+    setCreateOpen(true);
+  };
+
   const handleManualCreate = async (e) => {
     e.preventDefault();
     if (!newEvent.startDate || !newEvent.endDate) {
@@ -406,50 +615,71 @@ export function OrganizerDashboard() {
       toast('Closing date & time must be after start date & time.', 'error');
       return;
     }
-    if (end.getTime() <= Date.now()) {
+    if (newEvent.status !== 'draft' && end.getTime() <= Date.now()) {
       toast('Event closing date & time must be in the future.', 'error');
       return;
     }
-    try {
-      const builtSections = (newEvent.seatSections || []).map((s) => {
-        const rows = String(s.rowLabelsText || 'A').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean);
-        return {
-          name: s.name || 'Section',
-          tierName: s.name || 'Section',
-          color: s.color || 'cyan',
-          price: Math.max(0, Number(s.price) || 0),
-          rowLabels: rows.length ? rows : ['A'],
-          seatsPerRow: Math.max(2, Number(s.seatsPerRow) || 10)
-        };
-      });
 
+    let publishedIso = null;
+    if (newEvent.status === 'scheduled') {
+      if (!newEvent.publishedAt) {
+        toast('Please set a scheduled publishing date & time.', 'error');
+        return;
+      }
+      const pubDate = new Date(newEvent.publishedAt);
+      if (Number.isNaN(pubDate.getTime()) || pubDate.getTime() <= Date.now()) {
+        toast('Scheduled publishing date & time must be strictly in the future.', 'error');
+        return;
+      }
+      if (pubDate.getTime() >= end.getTime()) {
+        toast('Scheduled publishing date & time must be before event closing time.', 'error');
+        return;
+      }
+      publishedIso = pubDate.toISOString();
+    }
+
+    try {
       const bodyPayload = {
         title: newEvent.title,
         tagline: newEvent.tagline,
         description: newEvent.description,
         category: newEvent.category,
-        mode: newEvent.mode,
+        mode: 'in-person',
+        status: newEvent.status,
+        publishedAt: newEvent.status === 'scheduled' ? publishedIso : null,
         coverImage: newEvent.coverImage,
         startDate: start.toISOString(),
         endDate: end.toISOString(),
-        venue: { name: newEvent.venueName, city: newEvent.city, country: 'India' }
+        venue: {
+          name: newEvent.venueName.trim(),
+          city: newEvent.city.trim(),
+          address: newEvent.venueAddress.trim(),
+          country: 'India'
+        }
       };
 
-      if (newEvent.mode === 'virtual') {
-        bodyPayload.ticketTiers = [
-          {
-            name: newEvent.tierName || 'Virtual Pass',
-            price: Math.max(0, Number(newEvent.tierPrice) || 0),
-            capacity: Math.max(1, Number(newEvent.tierCapacity) || 250),
-            perks: ['Livestream Access'],
-            color: 'violet'
-          }
-        ];
-      } else {
+      if (newEvent.seatEnabled) {
+        const builtSections = (newEvent.seatSections || [])
+          .filter((s) => s.name && s.name.trim())
+          .map((s) => {
+            const rows = String(s.rowLabelsText || 'A').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean);
+            return {
+              name: s.name.trim(),
+              tierName: s.name.trim(),
+              color: s.color || 'cyan',
+              price: Math.max(0, Number(s.price) || 0),
+              rowLabels: rows.length ? rows : ['A'],
+              seatsPerRow: Math.max(1, Math.min(40, Number(s.seatsPerRow) || 10))
+            };
+          });
+        if (!builtSections.length) {
+          toast('Add at least 1 custom seat section or turn off reserved seating.', 'error');
+          return;
+        }
         bodyPayload.seatMap = {
           enabled: true,
-          stageLabel: 'MAIN AUDITORIUM STAGE',
-          layoutType: 'theater',
+          stageLabel: newEvent.stageLabel.trim() || 'STAGE',
+          layoutType: newEvent.layoutType.trim() || 'custom',
           sections: builtSections,
           bookedSeats: []
         };
@@ -460,27 +690,75 @@ export function OrganizerDashboard() {
           perks: [`Reserved ${sec.name} Seating`],
           color: sec.color
         }));
+      } else {
+        const cleanTiers = (newEvent.customTiers || [])
+          .filter((t) => t.name && t.name.trim())
+          .map((t) => ({
+            name: t.name.trim(),
+            price: Math.max(0, Number(t.price) || 0),
+            capacity: Math.max(1, Number(t.capacity) || 100),
+            perks: ['Event Entry'],
+            color: 'cyan'
+          }));
+        if (!cleanTiers.length) {
+          toast('Please add at least 1 registration category / tier with a name.', 'error');
+          return;
+        }
+        bodyPayload.seatMap = { enabled: false, stageLabel: '', layoutType: 'custom', sections: [], bookedSeats: [] };
+        bodyPayload.ticketTiers = cleanTiers;
       }
 
-      await apiRequest('/events', {
-        method: 'POST',
-        body: bodyPayload
-      });
-      toast('Event created and published!', 'success');
+      if (editingEventId) {
+        await apiRequest(`/events/${editingEventId}`, {
+          method: 'PUT',
+          body: bodyPayload
+        });
+        toast(
+          newEvent.status === 'published'
+            ? 'Event published and locked.'
+            : newEvent.status === 'scheduled'
+            ? 'Scheduled event updated.'
+            : 'Draft event updated.',
+          'success'
+        );
+      } else {
+        await apiRequest('/events', {
+          method: 'POST',
+          body: bodyPayload
+        });
+        toast(
+          newEvent.status === 'published'
+            ? 'Event created and published!'
+            : newEvent.status === 'scheduled'
+            ? 'Event scheduled for automatic publication!'
+            : 'Draft event saved!',
+          'success'
+        );
+      }
       setCreateOpen(false);
+      setEditingEventId(null);
       loadAll();
     } catch (err) {
       toast(err.message, 'error');
+      if (String(err.message || '').includes('already been published')) {
+        setCreateOpen(false);
+        setEditingEventId(null);
+        loadAll();
+      }
     }
   };
 
   const handleCheckIn = async (codeOverride) => {
     const code = (codeOverride || checkInCode).trim();
     if (!code) return;
+    if (!selectedEventId) {
+      toast('Select an event hosted by your organisation before scanning or admitting passes.', 'error');
+      return;
+    }
     try {
       const res = await apiRequest('/tickets/check-in', {
         method: 'POST',
-        body: { codeOrPayload: code, eventId: selectedEventId || undefined }
+        body: { codeOrPayload: code, eventId: selectedEventId }
       });
       toast(res.message, res.alreadyCheckedIn ? 'info' : 'success');
       if (!codeOverride) setCheckInCode('');
@@ -520,10 +798,66 @@ export function OrganizerDashboard() {
 
   const handleCreateRfp = async (e) => {
     e.preventDefault();
+    const openAt = rfpForm.proposalOpensAt ? new Date(rfpForm.proposalOpensAt) : new Date();
+    const closeAt = rfpForm.proposalDeadline ? new Date(rfpForm.proposalDeadline) : null;
+    if (!closeAt || Number.isNaN(openAt.getTime()) || Number.isNaN(closeAt.getTime())) {
+      toast('Please set valid proposal window start and closing dates/times.', 'error');
+      return;
+    }
+    if (closeAt <= openAt) {
+      toast('Proposal window closing time must be strictly after the opening time.', 'error');
+      return;
+    }
+    if (closeAt.getTime() <= Date.now()) {
+      toast('Proposal window closing time must be in the future.', 'error');
+      return;
+    }
     try {
-      await apiRequest('/vendors/rfps', { method: 'POST', body: rfpForm });
-      toast('Open Vendor RFP published with AI SOW clauses!', 'success');
-      setRfpForm((f) => ({ ...f, deliverableTitle: '', deliverableNotes: '' }));
+      await apiRequest('/vendors/rfps', {
+        method: 'POST',
+        body: {
+          ...rfpForm,
+          proposalOpensAt: openAt.toISOString(),
+          proposalDeadline: closeAt.toISOString()
+        }
+      });
+      toast('Open Vendor RFP published with dedicated proposal time window!', 'success');
+      setRfpForm((f) => ({
+        ...f,
+        deliverableTitle: '',
+        deliverableNotes: '',
+        proposalOpensAt: defaultProposalOpenStr,
+        proposalDeadline: defaultProposalCloseStr
+      }));
+      loadAll();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const handleUpdateRfpWindow = async (rfp) => {
+    const draft = rfpWindowDrafts[rfp._id] || {};
+    const openVal = draft.opensAt ?? toDateTimeLocalValue(rfp.proposalOpensAt);
+    const closeVal = draft.deadline ?? toDateTimeLocalValue(rfp.proposalDeadline);
+    const openAt = openVal ? new Date(openVal) : new Date();
+    const closeAt = closeVal ? new Date(closeVal) : null;
+    if (!closeAt || Number.isNaN(openAt.getTime()) || Number.isNaN(closeAt.getTime())) {
+      toast('Enter valid opening and closing date/times.', 'error');
+      return;
+    }
+    if (closeAt <= openAt || closeAt.getTime() <= Date.now()) {
+      toast('Closing time must be in the future and strictly after opening time.', 'error');
+      return;
+    }
+    try {
+      await apiRequest(`/vendors/rfps/${rfp._id}/proposal-window`, {
+        method: 'PATCH',
+        body: {
+          proposalOpensAt: openAt.toISOString(),
+          proposalDeadline: closeAt.toISOString()
+        }
+      });
+      toast('Dedicated proposal window updated!', 'success');
       loadAll();
     } catch (err) {
       toast(err.message, 'error');
@@ -688,32 +1022,42 @@ export function OrganizerDashboard() {
               shiftStart: staffForm.shiftStart,
               shiftEnd: staffForm.shiftEnd,
               counterNotes: staffForm.counterNotes,
+              permissions: staffForm.permissions,
               sendEmailNow: staffForm.sendEmailNow
             }
           : {
               eventId: staffForm.eventId,
               name: staffForm.name,
               email: staffForm.email,
-              password: staffForm.password,
               phone: staffForm.phone,
               staffRole: staffForm.staffRole,
               assignedGate: staffForm.assignedGate,
               shiftStart: staffForm.shiftStart,
               shiftEnd: staffForm.shiftEnd,
               counterNotes: staffForm.counterNotes,
+              permissions: staffForm.permissions,
               sendEmailNow: staffForm.sendEmailNow
             };
 
       const res = await apiRequest('/staff/assign', { method: 'POST', body: payload });
       toast(
         res.emailSent
-          ? 'Ground staff added & credentials/login email dispatched!'
-          : 'Ground staff added to roster. Use "Mail Credentials" to send their login link anytime.',
+          ? 'Ground staff invited & secure activation link sent via email!'
+          : 'Ground staff assigned to event roster. Send invitation anytime.',
         'success'
       );
       setStaffModalOpen(false);
-      setStaffForm((f) => ({ ...f, name: '', email: '', password: '', phone: '', counterNotes: '', sendEmailNow: true }));
+      setStaffForm((f) => ({
+        ...f,
+        name: '',
+        email: '',
+        phone: '',
+        counterNotes: '',
+        permissions: [...ALL_STAFF_PERM_KEYS],
+        sendEmailNow: true
+      }));
       loadAll();
+      loadStaffActivity();
     } catch (err) {
       toast(err.message, 'error');
     }
@@ -724,23 +1068,23 @@ export function OrganizerDashboard() {
     if (!mailStaffTarget) return;
     setMailingStaff(true);
     try {
-      const res = await apiRequest(`/staff/${mailStaffTarget._id}/send-credentials`, {
+      const res = await apiRequest(`/staff/${mailStaffTarget._id}/resend-invite`, {
         method: 'POST',
-        body: mailStaffForm
+        body: { customMessage: mailStaffForm.customMessage }
       });
       setLastMailedResult({
         staffName: mailStaffTarget.staffUser?.name,
         email: res.emailDelivery?.recipient || mailStaffTarget.staffUser?.email,
-        mode: res.emailDelivery?.mode,
-        tempPassword: res.generatedTemporaryPassword || mailStaffForm.temporaryPassword || ''
+        mode: res.emailDelivery?.mode
       });
       toast(
-        `Login credentials & website link mailed to ${mailStaffTarget.staffUser?.email} (${res.emailDelivery?.mode === 'smtp_live' ? 'SMTP live' : 'preview'})!`,
+        `Ground staff invitation & private portal link emailed to ${mailStaffTarget.staffUser?.email}!`,
         'success'
       );
       setMailStaffTarget(null);
-      setMailStaffForm({ resetPassword: true, temporaryPassword: '', customMessage: '' });
+      setMailStaffForm({ customMessage: '' });
       loadAll();
+      loadStaffActivity();
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -748,28 +1092,176 @@ export function OrganizerDashboard() {
     }
   };
 
-  const handleRemoveStaff = async (assignmentId) => {
+  const handleToggleStaffStatus = async (st) => {
+    const nextStatus = ['inactive', 'revoked'].includes(st.status) ? 'active' : 'inactive';
     try {
-      await apiRequest(`/staff/${assignmentId}`, { method: 'DELETE' });
-      toast('Staff assignment removed.', 'info');
+      await apiRequest(`/staff/${st._id}`, {
+        method: 'PATCH',
+        body: { status: nextStatus }
+      });
+      toast(`Staff ${st.staffUser?.name || st.employeeCode} marked ${nextStatus}.`, 'success');
       loadAll();
+      loadStaffActivity();
     } catch (err) {
       toast(err.message, 'error');
     }
   };
 
+  const handleRevokeStaffAccess = async (st) => {
+    try {
+      await apiRequest(`/staff/${st._id}/revoke`, {
+        method: 'POST',
+        body: { reason: 'Revoked via Organizer Dashboard' }
+      });
+      toast(`Access revoked for ${st.staffUser?.name || st.employeeCode} and sessions invalidated.`, 'info');
+      loadAll();
+      loadStaffActivity();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const openEditStaffModal = (st) => {
+    setEditingStaffTarget(st);
+    setEditingStaffForm({
+      staffRole: st.staffRole || 'Gate Check-In Officer',
+      assignedGate: st.assignedGate || 'Gate A - Main Entry',
+      shiftStart: st.shiftStart || '08:00',
+      shiftEnd: st.shiftEnd || '18:00',
+      status: st.status || 'active',
+      permissions: Array.isArray(st.permissions) && st.permissions.length ? st.permissions : [...ALL_STAFF_PERM_KEYS]
+    });
+  };
+
+  const handleSaveStaffEdits = async (e) => {
+    e.preventDefault();
+    if (!editingStaffTarget) return;
+    try {
+      await apiRequest(`/staff/${editingStaffTarget._id}`, {
+        method: 'PATCH',
+        body: editingStaffForm
+      });
+      toast('Staff permissions and shift assignment updated.', 'success');
+      setEditingStaffTarget(null);
+      loadAll();
+      loadStaffActivity();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const handleRemoveStaff = async (assignmentId) => {
+    try {
+      await apiRequest(`/staff/${assignmentId}`, { method: 'DELETE' });
+      toast('Staff assignment removed from event.', 'info');
+      loadAll();
+      loadStaffActivity();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const handleSaveCoupon = async (e) => {
+    e.preventDefault();
+    if (!selectedEventId) {
+      toast('Please select an event first.', 'error');
+      return;
+    }
+    setSavingCoupon(true);
+    try {
+      await apiRequest(`/events/${selectedEventId}/promos`, {
+        method: 'POST',
+        body: {
+          code: couponForm.code.trim().toUpperCase(),
+          title: couponForm.title.trim(),
+          description: couponForm.description.trim(),
+          discountType: couponForm.discountType,
+          discountValue: Number(couponForm.discountValue),
+          minBookingAmount: Number(couponForm.minBookingAmount) || 0,
+          maxDiscountAmount: Number(couponForm.maxDiscountAmount) || 0,
+          maxUses: Number(couponForm.maxUses) || 100,
+          perUserLimit: Number(couponForm.perUserLimit) || 1,
+          startsAt: couponForm.startsAt || null,
+          expiresAt: couponForm.expiresAt || null,
+          active: Boolean(couponForm.active)
+        }
+      });
+      toast(`Coupon ${couponForm.code.trim().toUpperCase()} saved exclusively for this event!`, 'success');
+      setCouponForm({
+        code: '',
+        title: '',
+        description: '',
+        discountType: 'percentage',
+        discountValue: 15,
+        minBookingAmount: 0,
+        maxDiscountAmount: 0,
+        maxUses: 100,
+        perUserLimit: 1,
+        startsAt: '',
+        expiresAt: '',
+        active: true
+      });
+      loadEventCoupons(selectedEventId);
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setSavingCoupon(false);
+    }
+  };
+
+  const handleToggleCouponActive = async (coupon) => {
+    if (!selectedEventId) return;
+    try {
+      await apiRequest(`/events/${selectedEventId}/promos`, {
+        method: 'POST',
+        body: {
+          ...coupon,
+          active: !coupon.active
+        }
+      });
+      toast(`Coupon ${coupon.code} ${!coupon.active ? 'activated' : 'deactivated'}.`, 'info');
+      loadEventCoupons(selectedEventId);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const handleDeleteCoupon = async (code) => {
+    if (!selectedEventId) return;
+    try {
+      await apiRequest(`/events/${selectedEventId}/promos/${encodeURIComponent(code)}`, { method: 'DELETE' });
+      toast(`Coupon ${code} deleted.`, 'info');
+      loadEventCoupons(selectedEventId);
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  const handleConfirmOrganizerCash = async (paymentId) => {
+    setConfirmingCashId(paymentId);
+    try {
+      const res = await apiRequest(`/staff/cash-payments/${paymentId}/confirm`, { method: 'POST' });
+      toast(`Cash payment ${res.payment?.transactionId || ''} confirmed Paid!`, 'success');
+      loadCollectionsReport();
+      loadAll();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setConfirmingCashId('');
+    }
+  };
+
   const openSeatDesigner = (ev) => {
+    if (hasEventBeenPublished(ev)) {
+      toast(PUBLISHED_EDIT_LOCK_MESSAGE, 'error');
+      return;
+    }
     setSeatDesignerEvent(ev);
-    const existing = ev.seatMap?.sections?.length
-      ? ev.seatMap.sections
-      : [
-          { name: 'VIP Front Lounge', tierName: ev.ticketTiers?.[ev.ticketTiers.length - 1]?.name || 'VIP Pass', color: 'amber', price: 8999, rowLabels: ['A', 'B'], seatsPerRow: 10 },
-          { name: 'Prime Orchestra', tierName: ev.ticketTiers?.[0]?.name || 'General Pass', color: 'cyan', price: 2999, rowLabels: ['C', 'D', 'E'], seatsPerRow: 12 }
-        ];
+    const existing = ev.seatMap?.sections || [];
     setSeatDraft({
       enabled: ev.seatMap?.enabled ?? true,
-      stageLabel: ev.seatMap?.stageLabel || 'MAIN STAGE • PROSCENIUM',
-      layoutType: ev.seatMap?.layoutType || 'theater',
+      stageLabel: ev.seatMap?.stageLabel || '',
+      layoutType: ev.seatMap?.layoutType || 'custom',
       sections: existing.map((s) => ({ ...s, rowLabelsText: (s.rowLabels || []).join(', ') }))
     });
   };
@@ -778,21 +1270,27 @@ export function OrganizerDashboard() {
     e.preventDefault();
     if (!seatDesignerEvent) return;
     try {
-      const cleanedSections = seatDraft.sections.map((s) => ({
-        name: s.name,
-        tierName: s.name,
-        color: s.color || 'cyan',
-        price: Number(s.price) || 0,
-        seatsPerRow: Number(s.seatsPerRow) || 10,
-        rowLabels: (s.rowLabelsText || '').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean)
-      }));
+      const cleanedSections = seatDraft.sections
+        .filter((s) => s.name && s.name.trim())
+        .map((s) => ({
+          name: s.name.trim(),
+          tierName: s.name.trim(),
+          color: s.color || 'cyan',
+          price: Math.max(0, Number(s.price) || 0),
+          seatsPerRow: Math.max(1, Math.min(40, Number(s.seatsPerRow) || 10)),
+          rowLabels: (s.rowLabelsText || '').split(',').map((r) => r.trim().toUpperCase()).filter(Boolean)
+        }));
+      if (seatDraft.enabled && !cleanedSections.length) {
+        toast('Add at least 1 custom seat section or disable reserved seating.', 'error');
+        return;
+      }
       await apiRequest(`/events/${seatDesignerEvent._id}`, {
         method: 'PUT',
         body: {
           seatMap: {
             enabled: seatDraft.enabled,
-            stageLabel: seatDraft.stageLabel,
-            layoutType: seatDraft.layoutType,
+            stageLabel: seatDraft.stageLabel.trim(),
+            layoutType: seatDraft.layoutType.trim() || 'custom',
             sections: cleanedSections,
             bookedSeats: seatDesignerEvent.seatMap?.bookedSeats || []
           }
@@ -803,6 +1301,10 @@ export function OrganizerDashboard() {
       loadAll();
     } catch (err) {
       toast(err.message, 'error');
+      if (String(err.message || '').includes('already been published')) {
+        setSeatDesignerEvent(null);
+        loadAll();
+      }
     }
   };
 
@@ -879,7 +1381,69 @@ export function OrganizerDashboard() {
     URL.revokeObjectURL(url);
   };
 
+  const handleCreateEscalation = async (e) => {
+    e.preventDefault();
+    setSubmittingComplaint(true);
+    try {
+      const res = await apiRequest('/inquiries/organizer', {
+        method: 'POST',
+        body: {
+          ...complaintForm,
+          eventId: complaintForm.eventId || events[0]?._id || ''
+        }
+      });
+      toast(`Escalation ${res.inquiry?.referenceId || ''} sent to Super Admin.`, 'success');
+      setComplaintForm((f) => ({ ...f, message: '' }));
+      loadAll();
+    } catch (err) {
+      toast(err.message, 'error');
+    } finally {
+      setSubmittingComplaint(false);
+    }
+  };
+
   const summary = analytics?.summary || {};
+
+  const renderScopedEventControl = (
+    value,
+    onChange,
+    eventList = events,
+    {
+      emptyLabel = 'No event hosted under your organisation yet',
+      className = 'glass-input rounded-xl px-3.5 py-2 text-xs',
+      renderOptionLabel = null
+    } = {}
+  ) => {
+    const owned = (eventList || []).filter(
+      (ev) => !user?._id || String(ev.organizer?._id || ev.organizer) === String(user._id)
+    );
+    if (owned.length === 0) {
+      return (
+        <div className="px-3.5 py-2 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-xs text-[#71717A] flex items-center gap-1.5">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span>{emptyLabel}</span>
+        </div>
+      );
+    }
+    if (owned.length === 1) {
+      const single = owned[0];
+      return (
+        <div className="px-3.5 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs text-[#065F46] font-semibold flex items-center gap-2">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span className="truncate">{renderOptionLabel ? renderOptionLabel(single) : single.title}</span>
+        </div>
+      );
+    }
+    return (
+      <select value={value || owned[0]._id} onChange={(e) => onChange(e.target.value)} className={className}>
+        {owned.map((ev) => (
+          <option key={ev._id} value={ev._id}>
+            {renderOptionLabel ? renderOptionLabel(ev) : ev.title}
+          </option>
+        ))}
+      </select>
+    );
+  };
 
   return (
     <DashboardLayout
@@ -898,19 +1462,27 @@ export function OrganizerDashboard() {
         },
         { id: 'guests', label: 'Attendee Logistics & Dispatch', icon: Users, badge: eventGuests.length || undefined },
         { id: 'bulk', label: 'Bulk Tickets', icon: Layers, badge: bulkBatches.length || undefined },
+        { id: 'coupons', label: 'Event Coupons', icon: Tag, badge: eventCoupons.length || undefined },
         { id: 'checkin', label: 'QR Camera Scanner', icon: QrCode, badge: summary.checkedInCount || 0 },
         { id: 'staff', label: 'Ground Staff Roster', icon: Shield, badge: staffRoster.length },
+        { id: 'collections', label: 'Cash & Online Collections', icon: Banknote },
         { id: 'vendors', label: 'RFPs, Escrow & Stalls', icon: Building2, badge: rfps.length + vendorTasks.length },
         { id: 'billing', label: 'Treasury & Plans', icon: Landmark },
-        { id: 'analytics', label: 'Analytics & Reports', icon: TrendingUp }
+        { id: 'analytics', label: 'Analytics & Reports', icon: TrendingUp },
+        {
+          id: 'complaints',
+          label: 'Admin Support & Complaints',
+          icon: Mail,
+          badge: orgInquiries.filter((q) => q.status !== 'resolved').length || undefined
+        }
       ]}
       actions={
         <>
           <NeonButton variant="glass" size="sm" onClick={() => setAnnounceOpen(true)}>
             <Megaphone className="w-4 h-4 text-[#E11D48]" /> Announce
           </NeonButton>
-          <NeonButton variant="glass" size="sm" onClick={() => setCreateOpen(true)}>
-            <Plus className="w-4 h-4" /> Manual Event
+          <NeonButton variant="glass" size="sm" onClick={openCreateEvent}>
+            <Plus className="w-4 h-4" /> Create Event
           </NeonButton>
           <NeonButton
             variant="cyan"
@@ -925,6 +1497,24 @@ export function OrganizerDashboard() {
         </>
       }
     >
+      {/* Organisation & Venue Isolation Scope Banner */}
+      <div className="p-3.5 rounded-2xl bg-[#ECFDF5]/60 border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-2 text-xs">
+        <div className="flex flex-wrap items-center gap-2 text-[#065F46]">
+          <Lock className="w-3.5 h-3.5 shrink-0" />
+          <span className="font-semibold">
+            Organisation Workspace: {user?.organization || user?.name}
+          </span>
+          {lockedVenue && (
+            <span className="font-mono bg-white px-2 py-0.5 rounded-lg border border-[#A7F3D0]">
+              Authorised Venue: {lockedVenue.name}{lockedVenue.city ? `, ${lockedVenue.city}` : ''}
+            </span>
+          )}
+        </div>
+        <span className="text-[11px] font-mono text-[#065F46]">
+          Events, coupons, passes &amp; QR verification are strictly isolated to your organisation.
+        </span>
+      </div>
+
       {/* Non-blocking Admin Re-KYC Update Alert */}
       {user?.kycUpdateRequest?.requested && (
         <div className="p-4 rounded-2xl bg-[#FFFBEB] border border-[#FDE68A] flex flex-wrap items-center justify-between gap-3 text-xs">
@@ -986,6 +1576,9 @@ export function OrganizerDashboard() {
               const sold = (ev.ticketTiers || []).reduce((s, t) => s + t.sold, 0);
               const pct = Math.round((sold / cap) * 100);
               const imgSrc = ev.coverImage || '/images/events/ai-summit-bengaluru.jpg';
+              const publishState = getPublishStatus(ev, nowTick);
+              const isPublishedLocked = publishState === 'published' || ev.status === 'cancelled';
+              const lifecycle = getEventLifecycle(ev, nowTick);
               return (
                 <GlassCard key={ev._id} className="overflow-hidden flex flex-col">
                   <div className="relative h-44 overflow-hidden border-b border-[#E4E4E7]">
@@ -993,7 +1586,16 @@ export function OrganizerDashboard() {
                     <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/80 via-[#18181B]/25 to-transparent" />
                     <div className="absolute top-3 left-3 right-3 flex items-center justify-between gap-2">
                       <div className="flex flex-wrap gap-1.5">
-                        <StatusBadge color="emerald">{ev.category}</StatusBadge>
+                        <StatusBadge color={publishState === 'published' ? 'emerald' : publishState === 'scheduled' ? 'amber' : 'slate'}>
+                          {publishState === 'published'
+                            ? 'Published'
+                            : publishState === 'scheduled'
+                            ? 'Scheduled'
+                            : publishState === 'cancelled'
+                            ? 'Cancelled'
+                            : 'Draft'}
+                        </StatusBadge>
+                        {lifecycle.isLive && <StatusBadge color="rose">Live Now</StatusBadge>}
                         <StatusBadge color="violet">{ev.mode}</StatusBadge>
                         {ev.seatMap?.enabled && <StatusBadge color="amber">Seats</StatusBadge>}
                       </div>
@@ -1007,39 +1609,72 @@ export function OrganizerDashboard() {
                     </div>
                     <div className="absolute bottom-3 left-4 right-4">
                       <h3 className="text-lg font-bold text-white font-display line-clamp-1">{ev.title}</h3>
-                      <p className="text-xs text-white/90">{ev.venue?.name} • {ev.venue?.city} • {sold}/{cap} booked ({pct}%)</p>
+                      <p className="text-xs text-white/90">
+                        {ev.venue?.name || 'Custom Venue'}{ev.venue?.city ? ` • ${ev.venue.city}` : ''} • {sold}/{cap} booked ({pct}%)
+                      </p>
                     </div>
                   </div>
 
                   <div className="p-5 space-y-4 flex-1 flex flex-col justify-between">
-                    <div className="flex flex-wrap gap-2">
-                      {(ev.ticketTiers || []).map((t) => (
-                        <span key={t._id} className="text-xs px-2.5 py-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-[#18181B] font-mono tabular-nums">
-                          {t.name}: <strong className="text-[#065F46]">{t.price === 0 ? 'Free' : formatINR(t.price)}</strong> ({t.sold}/{t.capacity})
-                        </span>
-                      ))}
+                    <div className="space-y-2">
+                      {publishState === 'scheduled' && ev.publishedAt && (
+                        <div className="px-3 py-2 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-[11px] text-[#92400E] flex items-center gap-1.5 font-medium">
+                          <CalendarClock className="w-3.5 h-3.5 shrink-0" />
+                          Scheduled to publish on {new Date(ev.publishedAt).toLocaleString('en-IN')}
+                        </div>
+                      )}
+                      {publishState === 'published' && (
+                        <div className="px-3 py-1.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-[11px] text-[#71717A] flex items-center gap-1.5 font-medium">
+                          <Lock className="w-3.5 h-3.5 text-[#065F46] shrink-0" />
+                          Published — Event details are read-only
+                        </div>
+                      )}
+                      <div className="flex flex-wrap gap-2">
+                        {(ev.ticketTiers || []).map((t) => (
+                          <span key={t._id} className="text-xs px-2.5 py-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] text-[#18181B] font-mono tabular-nums">
+                            {t.name}: <strong className="text-[#065F46]">{t.price === 0 ? 'Free' : formatINR(t.price)}</strong> ({t.sold}/{t.capacity})
+                          </span>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-[#E4E4E7]">
+                      {!isPublishedLocked && (
+                        <>
+                          <NeonButton size="sm" variant="emerald" onClick={() => openEditEvent(ev)}>
+                            <Edit3 className="w-3.5 h-3.5" /> Edit Event
+                          </NeonButton>
+                          <NeonButton size="sm" variant="cyan" onClick={() => openSeatDesigner(ev)}>
+                            <Armchair className="w-3.5 h-3.5" /> Seat Layout
+                          </NeonButton>
+                          <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#ECFDF5] border border-[#E4E4E7] hover:border-[#065F46] text-xs font-semibold text-[#18181B] cursor-pointer">
+                            <Upload className="w-3.5 h-3.5 text-[#065F46]" /> Upload Cover
+                            <input
+                              type="file"
+                              accept=".jpg,.jpeg,.png,image/jpeg,image/png"
+                              className="hidden"
+                              onChange={(e) => {
+                                const file = e.target.files?.[0];
+                                e.target.value = '';
+                                if (file) handleUploadExistingEventCover(ev._id, file);
+                              }}
+                            />
+                          </label>
+                        </>
+                      )}
                       <NeonButton size="sm" variant="amber" onClick={() => handleAnalyzePricing(ev._id)}>
                         <TrendingUp className="w-3.5 h-3.5" /> Dynamic Pricing
                       </NeonButton>
-                      <NeonButton size="sm" variant="cyan" onClick={() => openSeatDesigner(ev)}>
-                        <Armchair className="w-3.5 h-3.5" /> Seat Layout
+                      <NeonButton
+                        size="sm"
+                        variant="glass"
+                        onClick={() => {
+                          setSelectedEventId(ev._id);
+                          setTab('coupons');
+                        }}
+                      >
+                        <Tag className="w-3.5 h-3.5 text-[#065F46]" /> Coupons
                       </NeonButton>
-                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white hover:bg-[#ECFDF5] border border-[#E4E4E7] hover:border-[#065F46] text-xs font-semibold text-[#18181B] cursor-pointer">
-                        <Upload className="w-3.5 h-3.5 text-[#065F46]" /> Upload Cover
-                        <input
-                          type="file"
-                          accept=".jpg,.jpeg,.png,image/jpeg,image/png"
-                          className="hidden"
-                          onChange={(e) => {
-                            const file = e.target.files?.[0];
-                            e.target.value = '';
-                            if (file) handleUploadExistingEventCover(ev._id, file);
-                          }}
-                        />
-                      </label>
                       <Link to={`/events/${ev._id}`}>
                         <NeonButton size="sm" variant="glass">
                           View Page <ArrowUpRight className="w-3.5 h-3.5" />
@@ -1073,13 +1708,10 @@ export function OrganizerDashboard() {
 
             <div className="space-y-3">
               <div>
-                <label className="text-xs font-semibold text-[#18181B] block mb-1">Target Event</label>
-                <select
-                  value={selectedEventId}
-                  onChange={(e) => setSelectedEventId(e.target.value)}
-                  className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
-                >
-                  {events.map((ev) => {
+                <label className="text-xs font-semibold text-[#18181B] block mb-1">Organisation Event</label>
+                {renderScopedEventControl(selectedEventId, setSelectedEventId, events, {
+                  className: 'glass-input w-full rounded-xl px-3.5 py-2 text-xs',
+                  renderOptionLabel: (ev) => {
                     const liveNow = isEventLiveNow(ev);
                     const tag = liveNow
                       ? 'LIVE NOW'
@@ -1088,13 +1720,9 @@ export function OrganizerDashboard() {
                       : ev.status === 'completed' || (ev.endDate && new Date(ev.endDate).getTime() < Date.now())
                       ? 'ENDED'
                       : 'SCHEDULED';
-                    return (
-                      <option key={ev._id} value={ev._id}>
-                        {ev.title} ({tag})
-                      </option>
-                    );
-                  })}
-                </select>
+                    return `${ev.title} (${tag})`;
+                  }
+                })}
               </div>
 
               {!pollEventLive && (
@@ -1218,13 +1846,9 @@ export function OrganizerDashboard() {
                   </p>
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
-                  <select
-                    value={selectedEventId}
-                    onChange={(e) => setSelectedEventId(e.target.value)}
-                    className="glass-input rounded-xl px-3.5 py-2 text-xs font-semibold"
-                  >
-                    {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-                  </select>
+                  {renderScopedEventControl(selectedEventId, setSelectedEventId, events, {
+                    className: 'glass-input rounded-xl px-3.5 py-2 text-xs font-semibold'
+                  })}
                   <NeonButton size="sm" variant="glass" onClick={exportGuestsCSV} disabled={eventGuests.length === 0}>
                     <Download className="w-3.5 h-3.5" /> Export CSV
                   </NeonButton>
@@ -1451,28 +2075,23 @@ export function OrganizerDashboard() {
                       />
                     </div>
                     <div>
-                      <label className="text-xs font-semibold text-[#18181B] block mb-1">Target Event *</label>
-                      <select
-                        required
-                        value={bulkEvent?._id || ''}
-                        onChange={(e) => {
-                          const chosen = activeBulkEvents.find((ev) => ev._id === e.target.value);
+                      <label className="text-xs font-semibold text-[#18181B] block mb-1">Organisation Event *</label>
+                      {renderScopedEventControl(
+                        bulkEvent?._id || '',
+                        (nextId) => {
+                          const chosen = activeBulkEvents.find((ev) => ev._id === nextId);
                           setBulkForm((f) => ({
                             ...f,
-                            eventId: e.target.value,
+                            eventId: nextId,
                             tierId: chosen?.ticketTiers?.[0]?._id || ''
                           }));
-                        }}
-                        className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
-                      >
-                        {activeBulkEvents.length === 0 ? (
-                          <option value="">No active events available</option>
-                        ) : (
-                          activeBulkEvents.map((ev) => (
-                            <option key={ev._id} value={ev._id}>{ev.title}</option>
-                          ))
-                        )}
-                      </select>
+                        },
+                        activeBulkEvents,
+                        {
+                          emptyLabel: 'No open events under your organisation',
+                          className: 'glass-input w-full rounded-xl px-3.5 py-2.5 text-sm'
+                        }
+                      )}
                     </div>
                   </div>
 
@@ -1789,9 +2408,7 @@ export function OrganizerDashboard() {
                   Use your webcam or upload a delegate QR pass to verify cryptographic signature and admit guests.
                 </p>
               </div>
-              <select value={selectedEventId} onChange={(e) => setSelectedEventId(e.target.value)} className="glass-input rounded-xl px-3.5 py-2 text-xs">
-                {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-              </select>
+              {renderScopedEventControl(selectedEventId, setSelectedEventId)}
             </div>
 
             <CameraQRScanner
@@ -1852,106 +2469,192 @@ export function OrganizerDashboard() {
 
       {/* TAB 4: GROUND STAFF & EMPLOYEES */}
       {tab === 'staff' && (
-        <GlassCard className="p-6 space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-4">
-            <div>
-              <h2 className="text-xl font-bold text-[#18181B] font-display flex items-center gap-2">
-                <Shield className="w-5 h-5 text-[#065F46]" /> Ground Staff &amp; Gate Crew Roster
-              </h2>
-              <p className="text-xs text-[#71717A] mt-0.5">
-                Hire employees, assign them to specific events and gates, and monitor live QR check-in throughput.
-              </p>
-            </div>
-            <NeonButton variant="emerald" size="sm" onClick={() => setStaffModalOpen(true)}>
-              <UserPlus className="w-4 h-4" /> Add Ground Staff
-            </NeonButton>
-          </div>
-
-          {lastMailedResult && (
-            <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
-              <div className="space-y-0.5">
-                <p className="font-bold text-[#065F46]">
-                  Credentials &amp; Login Link Sent to {lastMailedResult.staffName} ({lastMailedResult.email})
-                </p>
-                <p className="text-[#18181B]">
-                  Website Login: <span className="font-mono text-[#065F46]">{window.location.origin}/auth</span>
-                  {lastMailedResult.tempPassword && (
-                    <> • Temporary Password: <span className="font-mono font-bold text-[#065F46]">{lastMailedResult.tempPassword}</span></>
-                  )}
+        <div className="space-y-6">
+          <GlassCard className="p-6 space-y-5">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-xl font-bold text-[#18181B] font-display flex items-center gap-2">
+                  <Shield className="w-5 h-5 text-[#065F46]" /> Ground Staff &amp; Event Permission Manager
+                </h2>
+                <p className="text-xs text-[#71717A] mt-0.5">
+                  Create ground staff accounts, assign specific events &amp; granular permissions, resend secure activation invitations, or revoke access immediately.
                 </p>
               </div>
-              <button
-                type="button"
-                onClick={() => setLastMailedResult(null)}
-                className="text-[11px] font-semibold text-[#065F46] hover:underline cursor-pointer"
-              >
-                Dismiss
-              </button>
+              <NeonButton variant="emerald" size="sm" onClick={() => setStaffModalOpen(true)}>
+                <UserPlus className="w-4 h-4" /> Invite Ground Staff
+              </NeonButton>
             </div>
-          )}
 
-          {staffRoster.length === 0 ? (
-            <p className="text-sm text-[#71717A] py-8 text-center">No ground staff assigned yet.</p>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {staffRoster.map((st) => (
-                <div key={st._id} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
-                  <div className="flex items-start justify-between gap-3">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-2">
-                        <StatusBadge color="emerald">{st.employeeCode}</StatusBadge>
-                        <StatusBadge color={st.status === 'active' ? 'cyan' : 'amber'}>{st.status.replace('_', ' ')}</StatusBadge>
-                        <StatusBadge color={st.lastCredentialsEmailedAt ? 'emerald' : 'amber'}>
-                          {st.lastCredentialsEmailedAt
-                            ? `Mailed ${new Date(st.lastCredentialsEmailedAt).toLocaleDateString('en-IN')}`
-                            : 'Credentials Not Mailed'}
-                        </StatusBadge>
-                      </div>
-                      <p className="font-bold text-[#18181B] mt-1.5">{st.staffUser?.name}</p>
-                      <p className="text-xs font-mono text-[#71717A]">{st.staffUser?.email} • {st.staffUser?.phone || 'On file'}</p>
-                    </div>
-                    <button onClick={() => handleRemoveStaff(st._id)} className="p-1.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer" title="Remove Assignment">
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <div className="p-3 rounded-xl bg-white border border-[#E4E4E7] text-xs space-y-1">
-                    <p className="text-[#18181B] font-semibold">{st.event?.title}</p>
-                    <p className="text-[#71717A]">{st.staffRole} • <span className="text-[#065F46] font-semibold">{st.assignedGate}</span></p>
-                    <p className="text-[#71717A] font-mono">Shift: {st.shiftStart} – {st.shiftEnd} • Check-Ins: <strong className="text-[#065F46]">{st.checkInsProcessed}</strong></p>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <span className="text-[11px] font-mono text-[#71717A] truncate">
-                      Portal: {window.location.origin}/auth
-                    </span>
-                    <NeonButton
-                      size="sm"
-                      variant="emerald"
-                      onClick={() => {
-                        setMailStaffTarget(st);
-                        setMailStaffForm({ resetPassword: true, temporaryPassword: '', customMessage: '' });
-                      }}
-                    >
-                      <Mail className="w-3.5 h-3.5" /> Mail Credentials &amp; Login Link
-                    </NeonButton>
-                  </div>
-
-                  {st.incidents?.length > 0 && (
-                    <div className="p-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#B45309]">
-                      Latest Gate Alert: {st.incidents[0].message}
-                    </div>
-                  )}
+            {lastMailedResult && (
+              <div className="p-3.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div className="space-y-0.5">
+                  <p className="font-bold text-[#065F46]">
+                    Secure Staff Invitation Sent to {lastMailedResult.staffName} ({lastMailedResult.email})
+                  </p>
+                  <p className="text-[#18181B]">
+                    Dedicated Private Staff Portal: <span className="font-mono text-[#065F46]">{window.location.origin}/staff-portal/login</span> • Staff will set their own password using the single-use activation link.
+                  </p>
                 </div>
-              ))}
+                <button
+                  type="button"
+                  onClick={() => setLastMailedResult(null)}
+                  className="text-[11px] font-semibold text-[#065F46] hover:underline cursor-pointer"
+                >
+                  Dismiss
+                </button>
+              </div>
+            )}
+
+            {staffRoster.length === 0 ? (
+              <p className="text-sm text-[#71717A] py-8 text-center">No ground staff assigned yet.</p>
+            ) : (
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {staffRoster.map((st) => {
+                  const isRevoked = st.status === 'revoked';
+                  const isInactive = st.status === 'inactive';
+                  return (
+                    <div key={st._id} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
+                      <div className="flex items-start justify-between gap-3">
+                        <div>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <StatusBadge color="emerald">{st.employeeCode}</StatusBadge>
+                            <StatusBadge color={st.status === 'active' ? 'cyan' : isRevoked ? 'rose' : 'amber'}>
+                              {st.status?.replace('_', ' ')}
+                            </StatusBadge>
+                            <StatusBadge color={st.staffUser?.staffActivated ? 'emerald' : 'amber'}>
+                              {st.staffUser?.staffActivated ? 'Password Activated' : 'Pending Invite Activation'}
+                            </StatusBadge>
+                          </div>
+                          <p className="font-bold text-[#18181B] mt-1.5">{st.staffUser?.name}</p>
+                          <p className="text-xs font-mono text-[#71717A]">{st.staffUser?.email} • {st.staffUser?.phone || 'On file'}</p>
+                        </div>
+                        <button
+                          onClick={() => handleRemoveStaff(st._id)}
+                          className="p-1.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer"
+                          title="Remove Staff From Event"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+
+                      <div className="p-3 rounded-xl bg-white border border-[#E4E4E7] text-xs space-y-1">
+                        <p className="text-[#18181B] font-semibold">{st.event?.title}</p>
+                        <p className="text-[#71717A]">{st.staffRole} • <span className="text-[#065F46] font-semibold">{st.assignedGate}</span></p>
+                        <p className="text-[#71717A] font-mono">Shift: {st.shiftStart} – {st.shiftEnd} • Check-Ins: <strong className="text-[#065F46]">{st.checkInsProcessed}</strong></p>
+                      </div>
+
+                      <div className="flex flex-wrap gap-1.5">
+                        {(st.permissions || ALL_STAFF_PERM_KEYS).map((perm) => (
+                          <span key={perm} className="px-2 py-0.5 rounded-md bg-white border border-[#E4E4E7] text-[10px] font-medium text-[#18181B]">
+                            {STAFF_PERMISSION_OPTIONS.find((o) => o.key === perm)?.label || perm}
+                          </span>
+                        ))}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 pt-1">
+                        <NeonButton
+                          size="sm"
+                          variant="glass"
+                          onClick={() => openEditStaffModal(st)}
+                        >
+                          <Edit3 className="w-3.5 h-3.5" /> Permissions
+                        </NeonButton>
+                        <NeonButton
+                          size="sm"
+                          variant={isInactive || isRevoked ? 'emerald' : 'amber'}
+                          onClick={() => handleToggleStaffStatus(st)}
+                        >
+                          {isInactive || isRevoked ? <ToggleRight className="w-3.5 h-3.5" /> : <ToggleLeft className="w-3.5 h-3.5" />}
+                          {isInactive || isRevoked ? 'Activate' : 'Deactivate'}
+                        </NeonButton>
+                        {!isRevoked && (
+                          <NeonButton
+                            size="sm"
+                            variant="crimson"
+                            onClick={() => handleRevokeStaffAccess(st)}
+                          >
+                            <Ban className="w-3.5 h-3.5" /> Revoke Access
+                          </NeonButton>
+                        )}
+                        <NeonButton
+                          size="sm"
+                          variant="emerald"
+                          onClick={() => {
+                            setMailStaffTarget(st);
+                            setMailStaffForm({ customMessage: '' });
+                          }}
+                        >
+                          <Mail className="w-3.5 h-3.5" /> Resend Invite
+                        </NeonButton>
+                      </div>
+
+                      {st.incidents?.length > 0 && (
+                        <div className="p-2.5 rounded-xl bg-[#FFFBEB] border border-[#FDE68A] text-xs text-[#B45309]">
+                          Latest Gate Alert: {st.incidents[0].message}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </GlassCard>
+
+          <GlassCard className="p-6 space-y-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-base font-bold text-[#18181B] font-display flex items-center gap-2">
+                <Activity className="w-4 h-4 text-[#065F46]" /> Ground Staff Activity Audit Log
+              </h3>
+              <span className="text-xs font-mono text-[#71717A]">{staffActivity.length} entries</span>
             </div>
-          )}
-        </GlassCard>
+            {staffActivity.length === 0 ? (
+              <p className="text-xs text-[#71717A]">No staff audit events recorded yet.</p>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto pr-1 text-xs">
+                {staffActivity.map((log) => (
+                  <div key={log._id} className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <span className="font-mono font-bold text-[#065F46] mr-2">{log.action}</span>
+                      <span className="text-[#18181B]">{log.details}</span>
+                    </div>
+                    <span className="font-mono text-[11px] text-[#71717A]">
+                      {new Date(log.createdAt).toLocaleString('en-IN')}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </GlassCard>
+        </div>
       )}
 
       {/* TAB 5: REAL-WORLD VENDOR CONTRACTING, COMMUNICATION & ESCROW MILESTONES */}
       {tab === 'vendors' && (
         <div className="space-y-6">
+          <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs space-y-2">
+            <p className="font-bold text-[#065F46]">
+              B2B Vendor Hiring &amp; Payout Workflow (Organiser Hires &amp; Pays Vendor)
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 text-[11px] text-[#18181B]">
+              <div className="p-2.5 rounded-xl bg-white border border-[#A7F3D0]">
+                <span className="font-mono font-bold text-[#065F46]">1. Post RFP or Work Order</span>
+                <p className="text-[#71717A] mt-0.5">Define scope, SOW clauses &amp; budget for your event only.</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#A7F3D0]">
+                <span className="font-mono font-bold text-[#065F46]">2. Award &amp; Fund Escrow</span>
+                <p className="text-[#71717A] mt-0.5">Select the winning vendor quote or get acceptance on a work order.</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#A7F3D0]">
+                <span className="font-mono font-bold text-[#065F46]">3. Inspect S3 Proof</span>
+                <p className="text-[#71717A] mt-0.5">Vendor tracks milestones, uploads site proof &amp; requests release.</p>
+              </div>
+              <div className="p-2.5 rounded-xl bg-white border border-[#A7F3D0]">
+                <span className="font-mono font-bold text-[#065F46]">4. Release Payment</span>
+                <p className="text-[#71717A] mt-0.5">You release payment via Razorpay Escrow directly to the vendor.</p>
+              </div>
+            </div>
+          </div>
+
           {/* Open RFP Posting & Escrow Pipeline */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <GlassCard className="lg:col-span-5 p-6 space-y-4">
@@ -1959,9 +2662,12 @@ export function OrganizerDashboard() {
                 <FileText className="w-5 h-5 text-[#065F46]" /> Post Open Vendor Tender (RFP)
               </h2>
               <form onSubmit={handleCreateRfp} className="space-y-3">
-                <select value={rfpForm.eventId} onChange={(e) => setRfpForm({ ...rfpForm, eventId: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
-                  {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-                </select>
+                {renderScopedEventControl(
+                  rfpForm.eventId,
+                  (nextId) => setRfpForm({ ...rfpForm, eventId: nextId }),
+                  events,
+                  { className: 'glass-input w-full rounded-xl px-3.5 py-2.5 text-xs' }
+                )}
                 <select value={rfpForm.shopCategory} onChange={(e) => setRfpForm({ ...rfpForm, shopCategory: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
                   {['Stage & Acoustic AV Production', 'Catering & Hospitality', 'Security & Crowd Control', 'Badge Printing & Registration', 'Photography & Livestream', 'Booth Fabrication & Signage'].map((cat) => (
                     <option key={cat} value={cat}>{cat}</option>
@@ -1989,6 +2695,33 @@ export function OrganizerDashboard() {
                   placeholder="Technical specification, load-in window & SLA..."
                   className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
                 />
+                <div className="p-3 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-2">
+                  <p className="text-[11px] font-bold text-[#065F46] uppercase tracking-wider">
+                    Dedicated Proposal Window (Vendors Submit &amp; You Accept Only Here)
+                  </p>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#18181B] block mb-1">Proposal Window Opens *</label>
+                      <input
+                        required
+                        type="datetime-local"
+                        value={rfpForm.proposalOpensAt}
+                        onChange={(e) => setRfpForm({ ...rfpForm, proposalOpensAt: e.target.value })}
+                        className="glass-input w-full rounded-xl px-3 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-semibold text-[#18181B] block mb-1">Proposal Window Closes *</label>
+                      <input
+                        required
+                        type="datetime-local"
+                        value={rfpForm.proposalDeadline}
+                        onChange={(e) => setRfpForm({ ...rfpForm, proposalDeadline: e.target.value })}
+                        className="glass-input w-full rounded-xl px-3 py-1.5 text-xs font-mono"
+                      />
+                    </div>
+                  </div>
+                </div>
                 <NeonButton type="submit" variant="cyan" className="w-full">
                   Publish Open RFP &amp; Auto-Generate SOW
                 </NeonButton>
@@ -2001,7 +2734,13 @@ export function OrganizerDashboard() {
                 <p className="text-xs text-[#71717A] py-6 text-center">No RFPs posted yet.</p>
               ) : (
                 <div className="space-y-3">
-                  {rfps.map((rfp) => (
+                  {rfps.map((rfp) => {
+                    const win = getProposalWindowStatus(rfp, nowTick);
+                    const wDraft = rfpWindowDrafts[rfp._id] || {};
+                    const openInputVal = wDraft.opensAt ?? toDateTimeLocalValue(rfp.proposalOpensAt) ?? defaultProposalOpenStr;
+                    const closeInputVal = wDraft.deadline ?? toDateTimeLocalValue(rfp.proposalDeadline) ?? defaultProposalCloseStr;
+
+                    return (
                     <div key={rfp._id} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div>
@@ -2009,6 +2748,9 @@ export function OrganizerDashboard() {
                             <StatusBadge color={rfp.rfpStatus === 'released' ? 'emerald' : rfp.rfpStatus === 'revision_requested' ? 'rose' : rfp.rfpStatus === 'delivered' ? 'amber' : 'cyan'}>
                               {rfp.rfpStatus.replace(/_/g, ' ').toUpperCase()}
                             </StatusBadge>
+                            {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && (
+                              <StatusBadge color={win.badgeColor}>{win.badgeLabel}</StatusBadge>
+                            )}
                             <span className="font-mono text-xs text-[#71717A]">{rfp.boothCode}</span>
                             <span className="text-[11px] text-[#71717A]">• {rfp.shopCategory}</span>
                           </div>
@@ -2016,6 +2758,11 @@ export function OrganizerDashboard() {
                           <p className="text-xs text-[#71717A]">
                             Vendor: <strong className="text-[#18181B]">{rfp.companyName}</strong> • {rfp.event?.title}
                           </p>
+                          {(rfp.proposalOpensAt || rfp.proposalDeadline) && (
+                            <p className="text-[11px] font-mono text-[#71717A] mt-0.5">
+                              Proposal Window: {rfp.proposalOpensAt ? new Date(rfp.proposalOpensAt).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : 'Now'} – {rfp.proposalDeadline ? new Date(rfp.proposalDeadline).toLocaleString('en-IN', { dateStyle: 'short', timeStyle: 'short' }) : 'Event Start'}
+                            </p>
+                          )}
                         </div>
                         <div className="text-right font-mono">
                           <p className="font-bold text-[#065F46]">{formatINR(rfp.escrowAmount || rfp.sponsorshipValue)}</p>
@@ -2025,9 +2772,53 @@ export function OrganizerDashboard() {
                         </div>
                       </div>
 
+                      {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && (
+                        <div className="p-3 rounded-xl bg-white border border-[#E4E4E7] space-y-2 text-xs">
+                          <p className="font-semibold text-[#18181B]">Adjust Dedicated Proposal Time Window</p>
+                          <div className="grid grid-cols-1 sm:grid-cols-5 gap-2 items-end">
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-[#71717A] block mb-0.5">Opens</label>
+                              <input
+                                type="datetime-local"
+                                value={openInputVal}
+                                onChange={(e) =>
+                                  setRfpWindowDrafts((prev) => ({
+                                    ...prev,
+                                    [rfp._id]: { ...wDraft, opensAt: e.target.value }
+                                  }))
+                                }
+                                className="glass-input w-full rounded-lg px-2.5 py-1 text-[11px] font-mono"
+                              />
+                            </div>
+                            <div className="sm:col-span-2">
+                              <label className="text-[10px] text-[#71717A] block mb-0.5">Closes</label>
+                              <input
+                                type="datetime-local"
+                                value={closeInputVal}
+                                onChange={(e) =>
+                                  setRfpWindowDrafts((prev) => ({
+                                    ...prev,
+                                    [rfp._id]: { ...wDraft, deadline: e.target.value }
+                                  }))
+                                }
+                                className="glass-input w-full rounded-lg px-2.5 py-1 text-[11px] font-mono"
+                              />
+                            </div>
+                            <NeonButton size="sm" variant="glass" onClick={() => handleUpdateRfpWindow(rfp)}>
+                              Save Window
+                            </NeonButton>
+                          </div>
+                        </div>
+                      )}
+
                       {(rfp.proposals || []).length > 0 && ['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && (
                         <div className="p-3.5 rounded-xl bg-white border border-[#E4E4E7] space-y-2 text-xs">
-                          <p className="font-bold text-[#18181B]">Competing Vendor Proposals ({rfp.proposals.length})</p>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="font-bold text-[#18181B]">Competing Vendor Proposals ({rfp.proposals.length})</p>
+                            {!win.isOpen && (
+                              <span className="text-[11px] font-semibold text-[#E11D48]">{win.message}</span>
+                            )}
+                          </div>
                           <div className="space-y-2">
                             {rfp.proposals.map((prop) => {
                               const isSelected = String(rfp.vendor?._id || rfp.vendor) === String(prop.vendor);
@@ -2042,9 +2833,10 @@ export function OrganizerDashboard() {
                                   <NeonButton
                                     size="sm"
                                     variant={isSelected ? 'emerald' : 'glass'}
+                                    disabled={!win.isOpen}
                                     onClick={() => handleAwardProposal(rfp._id, prop._id)}
                                   >
-                                    {isSelected ? 'Awarded Quote' : 'Award Contract'}
+                                    {isSelected ? 'Awarded Quote' : win.isOpen ? 'Award Contract' : 'Window Locked'}
                                   </NeonButton>
                                 </div>
                               );
@@ -2102,22 +2894,29 @@ export function OrganizerDashboard() {
                         </div>
                       </div>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </GlassCard>
           </div>
 
-          {/* Direct Verified Vendor Work Orders & Exhibition Booths */}
+          {/* Direct Verified Vendor Work Orders */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             <GlassCard className="lg:col-span-5 p-6 space-y-4">
               <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
-                <Building2 className="w-5 h-5 text-[#B45309]" /> Assign Verified Vendor Directly
+                <Building2 className="w-5 h-5 text-[#B45309]" /> Hire Verified Vendor Directly
               </h2>
+              <p className="text-xs text-[#71717A]">
+                Issue a direct service work order to an approved vendor for your selected event. You review work &amp; pay the vendor upon completion (incl. 18% GST, less 10% TDS).
+              </p>
               <form onSubmit={handleAssignVendor} className="space-y-3">
-                <select value={vendorForm.eventId} onChange={(e) => setVendorForm({ ...vendorForm, eventId: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
-                  {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-                </select>
+                {renderScopedEventControl(
+                  vendorForm.eventId,
+                  (nextId) => setVendorForm({ ...vendorForm, eventId: nextId }),
+                  events,
+                  { className: 'glass-input w-full rounded-xl px-3.5 py-2.5 text-xs' }
+                )}
                 <select value={vendorForm.vendorId} onChange={(e) => setVendorForm({ ...vendorForm, vendorId: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
                   {vendors.map((v) => (
                     <option key={v._id} value={v._id}>
@@ -2125,29 +2924,23 @@ export function OrganizerDashboard() {
                     </option>
                   ))}
                 </select>
-                <select value={vendorForm.contractType} onChange={(e) => setVendorForm({ ...vendorForm, contractType: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
-                  <option value="service_payout">Direct Vendor Work Order (Organizer Pays Vendor)</option>
-                  <option value="exhibitor_booth">Exhibition Booth Allocation (Vendor Pays)</option>
-                  <option value="sponsor_inbound">Sponsor Pavilion Agreement (Vendor Pays)</option>
-                </select>
-                <div className="grid grid-cols-2 gap-3">
-                  <input value={vendorForm.boothCode} onChange={(e) => setVendorForm({ ...vendorForm, boothCode: e.target.value })} placeholder="Contract / Booth Code" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
-                  <input type="number" value={vendorForm.stallRent} onChange={(e) => setVendorForm({ ...vendorForm, stallRent: Number(e.target.value) })} placeholder="Fee / Budget ₹" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
+                <div className="px-3.5 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#065F46]">
+                  Direct Service Work Order — Organiser Pays Vendor Upon Delivery
                 </div>
-                {vendorForm.contractType !== 'service_payout' && (
-                  <div className="grid grid-cols-2 gap-3">
-                    <input type="number" value={vendorForm.setupCost} onChange={(e) => setVendorForm({ ...vendorForm, setupCost: Number(e.target.value) })} placeholder="Setup Cost ₹" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
-                    <input type="number" value={vendorForm.securityDeposit} onChange={(e) => setVendorForm({ ...vendorForm, securityDeposit: Number(e.target.value) })} placeholder="Deposit ₹" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
-                  </div>
-                )}
+                <div className="grid grid-cols-2 gap-3">
+                  <input value={vendorForm.boothCode} onChange={(e) => setVendorForm({ ...vendorForm, boothCode: e.target.value })} placeholder="Work Order Code (e.g. WORK-14)" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
+                  <input type="number" min="1000" value={vendorForm.stallRent} onChange={(e) => setVendorForm({ ...vendorForm, stallRent: Number(e.target.value) })} placeholder="Contract Fee ₹" className="glass-input rounded-xl px-3.5 py-2 text-xs font-mono" />
+                </div>
                 <input required value={vendorForm.deliverableTitle} onChange={(e) => setVendorForm({ ...vendorForm, deliverableTitle: e.target.value })} placeholder="Deliverable scope / agreement title..." className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm" />
                 <NeonButton type="submit" variant="amber" className="w-full">Issue Work Order &amp; Notify Vendor</NeonButton>
               </form>
             </GlassCard>
 
             <GlassCard className="lg:col-span-7 p-6 space-y-3">
-              <h2 className="text-lg font-bold text-[#18181B] font-display">Assigned Vendors, Booths &amp; Direct Conversations</h2>
-              {vendorTasks.filter((t) => t.contractType !== 'rfp_escrow').map((t) => {
+              <h2 className="text-lg font-bold text-[#18181B] font-display">Assigned Vendor Work Orders &amp; Payouts</h2>
+              {vendorTasks.filter((t) => t.contractType !== 'rfp_escrow').length === 0 ? (
+                <p className="text-xs text-[#71717A] py-6 text-center">No direct vendor work orders issued yet for your events.</p>
+              ) : vendorTasks.filter((t) => t.contractType !== 'rfp_escrow').map((t) => {
                 const isPayout = t.contractType === 'service_payout';
                 const netAmount = t.netPayableAmount || t.sponsorshipValue;
                 return (
@@ -2155,9 +2948,9 @@ export function OrganizerDashboard() {
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <div className="flex flex-wrap gap-1.5 mb-1">
-                          <StatusBadge color={isPayout ? 'cyan' : 'amber'}>{isPayout ? 'Service Work Order' : 'Exhibition Booth'}</StatusBadge>
+                          <StatusBadge color={isPayout ? 'cyan' : 'amber'}>{isPayout ? 'Work Order (You Pay Vendor)' : 'Exhibition Lease'}</StatusBadge>
                           <StatusBadge color={t.paymentStatus === 'paid' || t.paymentStatus === 'settled' ? 'emerald' : 'rose'}>{t.paymentStatus.replace(/_/g, ' ')}</StatusBadge>
-                          <StatusBadge color="slate">{t.milestoneProgress ?? (t.status === 'approved' ? 100 : 40)}% Complete</StatusBadge>
+                          <StatusBadge color="slate">{t.milestoneProgress ?? (t.status === 'approved' ? 100 : 0)}% Complete</StatusBadge>
                         </div>
                         <p className="font-bold text-[#18181B] text-sm">{t.deliverableTitle}</p>
                         <p className="text-xs text-[#71717A]">{t.companyName} • {t.boothCode} • {t.event?.title}</p>
@@ -2179,7 +2972,7 @@ export function OrganizerDashboard() {
                         )}
                       </div>
                       {isPayout && t.paymentStatus !== 'settled' && (
-                        <NeonButton size="sm" variant="emerald" onClick={() => handleSettlePayout(t._id)}>Release Payout</NeonButton>
+                        <NeonButton size="sm" variant="emerald" onClick={() => handleSettlePayout(t._id)}>Release Payment to Vendor</NeonButton>
                       )}
                     </div>
                   </div>
@@ -2418,6 +3211,466 @@ export function OrganizerDashboard() {
         </div>
       )}
 
+      {/* TAB: SUPER ADMIN SUPPORT & COMPLAINT RESOLVER */}
+      {tab === 'complaints' && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <GlassCard className="lg:col-span-5 p-6 space-y-4">
+            <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
+              <Mail className="w-5 h-5 text-[#065F46]" /> Message Super Admin / Escalate Complaint
+            </h2>
+            <p className="text-xs text-[#71717A]">
+              Communicate directly with Eventra Super Admin regarding attendee disputes, refund escalations, KYC updates, or settlement help.
+            </p>
+            <form onSubmit={handleCreateEscalation} className="space-y-3 text-xs">
+              <div>
+                <label className="font-semibold text-[#18181B] block mb-1">Related Organisation Event</label>
+                {renderScopedEventControl(
+                  complaintForm.eventId,
+                  (nextId) => setComplaintForm({ ...complaintForm, eventId: nextId }),
+                  events,
+                  { className: 'glass-input w-full rounded-xl px-3.5 py-2 text-xs' }
+                )}
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="font-semibold text-[#18181B] block mb-1">Topic *</label>
+                  <select
+                    value={complaintForm.topic}
+                    onChange={(e) => setComplaintForm({ ...complaintForm, topic: e.target.value })}
+                    className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                  >
+                    <option value="Customer Complaint / Dispute">Customer Complaint / Dispute</option>
+                    <option value="Escrow & Payout Assistance">Escrow &amp; Payout Assistance</option>
+                    <option value="Vendor Delivery Issue">Vendor Delivery Issue</option>
+                    <option value="Event Compliance / Moderation">Event Compliance / Moderation</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="font-semibold text-[#18181B] block mb-1">Priority</label>
+                  <select
+                    value={complaintForm.priority}
+                    onChange={(e) => setComplaintForm({ ...complaintForm, priority: e.target.value })}
+                    className="glass-input w-full rounded-xl px-3 py-2 text-xs"
+                  >
+                    <option value="normal">Normal</option>
+                    <option value="high">High</option>
+                    <option value="urgent">Urgent</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="font-semibold text-[#18181B] block mb-1">Details *</label>
+                <textarea
+                  required
+                  minLength={10}
+                  rows={4}
+                  value={complaintForm.message}
+                  onChange={(e) => setComplaintForm({ ...complaintForm, message: e.target.value })}
+                  placeholder="Describe the issue or customer ticket reference so Super Admin can assist quickly..."
+                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs"
+                />
+              </div>
+              <NeonButton type="submit" variant="emerald" className="w-full" disabled={submittingComplaint}>
+                <Send className="w-4 h-4" />
+                {submittingComplaint ? 'Sending to Super Admin...' : 'Send to Super Admin'}
+              </NeonButton>
+            </form>
+          </GlassCard>
+
+          <GlassCard className="lg:col-span-7 p-6 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-bold text-[#18181B] font-display">
+                Complaint &amp; Support Resolution Threads ({orgInquiries.length})
+              </h2>
+              <StatusBadge color="amber">
+                {orgInquiries.filter((q) => q.status !== 'resolved').length} Active
+              </StatusBadge>
+            </div>
+            {orgInquiries.length === 0 ? (
+              <p className="text-xs text-[#71717A] py-8 text-center">
+                No complaints assigned to your organisation or escalations opened yet.
+              </p>
+            ) : (
+              <div className="space-y-3">
+                {orgInquiries.map((inq) => (
+                  <div key={inq._id} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-2.5 text-xs">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-mono font-bold text-[#065F46]">{inq.referenceId}</span>
+                          <StatusBadge color={inq.status === 'resolved' ? 'emerald' : inq.status === 'in_progress' ? 'amber' : 'rose'}>
+                            {inq.status.replace('_', ' ').toUpperCase()}
+                          </StatusBadge>
+                          <StatusBadge color={inq.source === 'organizer_escalation' ? 'cyan' : 'violet'}>
+                            {inq.source === 'organizer_escalation' ? 'Sent by You' : 'Assigned by Super Admin'}
+                          </StatusBadge>
+                        </div>
+                        <p className="font-bold text-[#18181B] text-sm mt-1">{inq.topic}</p>
+                        <p className="text-[11px] font-mono text-[#71717A]">
+                          From: {inq.name} ({inq.email}){inq.relatedEvent?.title ? ` • ${inq.relatedEvent.title}` : ''}
+                        </p>
+                      </div>
+                      <span className="font-mono text-[11px] text-[#71717A]">
+                        {new Date(inq.createdAt).toLocaleString('en-IN')}
+                      </span>
+                    </div>
+                    <p className="p-3 rounded-xl bg-white border border-[#E4E4E7] text-[#18181B] leading-relaxed">
+                      {inq.message}
+                    </p>
+                    {inq.adminNote && (
+                      <p className="text-[11px] font-semibold text-[#065F46]">
+                        Resolution Note: {inq.adminNote}
+                      </p>
+                    )}
+                    <div className="flex justify-end">
+                      <NeonButton size="sm" variant="cyan" onClick={() => setActiveComplaint(inq)}>
+                        <MessageSquare className="w-3.5 h-3.5" /> Open Thread With Super Admin ({inq.messages?.length || 1})
+                      </NeonButton>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </GlassCard>
+        </div>
+      )}
+
+      {/* TAB: EVENT-SPECIFIC COUPON MANAGEMENT */}
+      {tab === 'coupons' && (
+        <div className="space-y-6">
+          <GlassCard className="p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
+                <Tag className="w-5 h-5 text-[#065F46]" /> Event-Specific Coupon Management
+              </h2>
+              <p className="text-xs text-[#71717A]">
+                Coupons created here apply strictly to the selected event only and are never shared across other events.
+              </p>
+            </div>
+            {renderScopedEventControl(selectedEventId, setSelectedEventId, events, {
+              className: 'glass-input rounded-xl px-3.5 py-2 text-xs min-w-[240px]'
+            })}
+          </GlassCard>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+            <GlassCard className="lg:col-span-5 p-6 space-y-4">
+              <h3 className="text-base font-bold text-[#18181B] font-display">Create Coupon For Selected Event</h3>
+              <form onSubmit={handleSaveCoupon} className="space-y-3 text-xs">
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Coupon Code *</label>
+                    <input
+                      required
+                      value={couponForm.code}
+                      onChange={(e) => setCouponForm({ ...couponForm, code: e.target.value.toUpperCase() })}
+                      placeholder="EVENTA20"
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono uppercase"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Discount Type</label>
+                    <select
+                      value={couponForm.discountType}
+                      onChange={(e) => setCouponForm({ ...couponForm, discountType: e.target.value })}
+                      className="glass-input w-full rounded-xl px-3 py-2"
+                    >
+                      <option value="percentage">Percentage (%)</option>
+                      <option value="fixed">Fixed Amount (₹)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">
+                      {couponForm.discountType === 'fixed' ? 'Flat Off (₹)' : 'Discount (%)'}
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      max={couponForm.discountType === 'percentage' ? 95 : 100000}
+                      required
+                      value={couponForm.discountValue}
+                      onChange={(e) => setCouponForm({ ...couponForm, discountValue: Number(e.target.value) })}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Min Booking (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={couponForm.minBookingAmount}
+                      onChange={(e) => setCouponForm({ ...couponForm, minBookingAmount: Number(e.target.value) })}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Max Discount (₹)</label>
+                    <input
+                      type="number"
+                      min="0"
+                      value={couponForm.maxDiscountAmount}
+                      onChange={(e) => setCouponForm({ ...couponForm, maxDiscountAmount: Number(e.target.value) })}
+                      placeholder="0 = No cap"
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Total Usage Limit</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={couponForm.maxUses}
+                      onChange={(e) => setCouponForm({ ...couponForm, maxUses: Number(e.target.value) })}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Per-Customer Limit</label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={couponForm.perUserLimit}
+                      onChange={(e) => setCouponForm({ ...couponForm, perUserLimit: Number(e.target.value) })}
+                      className="glass-input w-full rounded-xl px-3 py-2 font-mono"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Start Date</label>
+                    <input
+                      type="datetime-local"
+                      value={couponForm.startsAt}
+                      onChange={(e) => setCouponForm({ ...couponForm, startsAt: e.target.value })}
+                      className="glass-input w-full rounded-xl px-3 py-2"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-semibold text-[#18181B] block mb-1">Expiry Date</label>
+                    <input
+                      type="datetime-local"
+                      value={couponForm.expiresAt}
+                      onChange={(e) => setCouponForm({ ...couponForm, expiresAt: e.target.value })}
+                      className="glass-input w-full rounded-xl px-3 py-2"
+                    />
+                  </div>
+                </div>
+                <input
+                  value={couponForm.title}
+                  onChange={(e) => setCouponForm({ ...couponForm, title: e.target.value })}
+                  placeholder="Label (e.g., Early Bird Offer)"
+                  className="glass-input w-full rounded-xl px-3 py-2"
+                />
+                <label className="flex items-center gap-2 text-xs text-[#18181B] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={couponForm.active}
+                    onChange={(e) => setCouponForm({ ...couponForm, active: e.target.checked })}
+                    className="w-4 h-4 accent-[#065F46]"
+                  />
+                  Coupon Active immediately for this event
+                </label>
+                <NeonButton type="submit" variant="emerald" className="w-full" disabled={savingCoupon}>
+                  <Tag className="w-4 h-4" /> {savingCoupon ? 'Saving Coupon...' : 'Save Event Coupon'}
+                </NeonButton>
+              </form>
+            </GlassCard>
+
+            <GlassCard className="lg:col-span-7 p-6 space-y-4">
+              <h3 className="text-base font-bold text-[#18181B] font-display">
+                Active &amp; Scheduled Coupons ({eventCoupons.length})
+              </h3>
+              {couponsLoading ? (
+                <div className="h-32 rounded-xl bg-[#FAF9F6] animate-pulse" />
+              ) : eventCoupons.length === 0 ? (
+                <p className="text-xs text-[#71717A] py-8 text-center">
+                  No coupons configured for this event yet.
+                </p>
+              ) : (
+                <div className="space-y-3 max-h-[520px] overflow-y-auto pr-1">
+                  {eventCoupons.map((c) => {
+                    const remaining = Math.max(0, (c.maxUses || 0) - (c.usedCount || 0));
+                    return (
+                      <div key={c.code} className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div className="space-y-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-sm text-[#065F46]">{c.code}</span>
+                            <StatusBadge color={c.active ? 'emerald' : 'slate'}>
+                              {c.active ? 'Active' : 'Inactive'}
+                            </StatusBadge>
+                            <StatusBadge color="cyan">
+                              {c.discountType === 'fixed' ? `${formatINR(c.discountValue)} OFF` : `${c.discountValue ?? c.discountPercent}% OFF`}
+                            </StatusBadge>
+                          </div>
+                          {c.title && <p className="font-semibold text-[#18181B]">{c.title}</p>}
+                          <p className="font-mono text-[#71717A]">
+                            Used: {c.usedCount || 0}/{c.maxUses || 0} ({remaining} left) • Per Customer: {c.perUserLimit || 1} • Granted: {formatINR(c.totalDiscountGranted || 0)}
+                          </p>
+                          {(c.minBookingAmount > 0 || c.maxDiscountAmount > 0 || c.expiresAt) && (
+                            <p className="font-mono text-[11px] text-[#71717A]">
+                              {c.minBookingAmount > 0 ? `Min: ${formatINR(c.minBookingAmount)} ` : ''}
+                              {c.maxDiscountAmount > 0 ? `• Max Cap: ${formatINR(c.maxDiscountAmount)} ` : ''}
+                              {c.expiresAt ? `• Expires: ${new Date(c.expiresAt).toLocaleDateString('en-IN')}` : ''}
+                            </p>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <NeonButton size="sm" variant={c.active ? 'amber' : 'emerald'} onClick={() => handleToggleCouponActive(c)}>
+                            {c.active ? 'Deactivate' : 'Activate'}
+                          </NeonButton>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteCoupon(c.code)}
+                            className="p-2 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer"
+                            title="Delete Coupon"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </GlassCard>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: CASH VS ONLINE COLLECTION REPORTING */}
+      {tab === 'collections' && (
+        <div className="space-y-6">
+          <GlassCard className="p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#18181B] font-display flex items-center gap-2">
+                  <Banknote className="w-5 h-5 text-[#065F46]" /> Cash &amp; Online Collections Report
+                </h2>
+                <p className="text-xs text-[#71717A]">Pending cash bookings are excluded from collected revenue until confirmed Paid.</p>
+              </div>
+              <NeonButton size="sm" variant="emerald" onClick={loadCollectionsReport}>
+                Refresh Report
+              </NeonButton>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+              {renderScopedEventControl(
+                collectionFilters.eventId,
+                (nextId) => setCollectionFilters({ ...collectionFilters, eventId: nextId }),
+                events,
+                { className: 'glass-input rounded-xl px-3 py-2' }
+              )}
+              <select
+                value={collectionFilters.method}
+                onChange={(e) => setCollectionFilters({ ...collectionFilters, method: e.target.value })}
+                className="glass-input rounded-xl px-3 py-2"
+              >
+                <option value="all">All Methods (Cash &amp; Online)</option>
+                <option value="cash">Cash Only</option>
+                <option value="online">Online Only</option>
+              </select>
+              <select
+                value={collectionFilters.status}
+                onChange={(e) => setCollectionFilters({ ...collectionFilters, status: e.target.value })}
+                className="glass-input rounded-xl px-3 py-2"
+              >
+                <option value="all">All Statuses</option>
+                <option value="paid">Paid / Settled</option>
+                <option value="pending">Pending Cash Only</option>
+                <option value="failed">Failed / Refunded</option>
+              </select>
+              <input
+                type="date"
+                value={collectionFilters.from}
+                onChange={(e) => setCollectionFilters({ ...collectionFilters, from: e.target.value })}
+                className="glass-input rounded-xl px-3 py-2"
+              />
+              <input
+                type="date"
+                value={collectionFilters.to}
+                onChange={(e) => setCollectionFilters({ ...collectionFilters, to: e.target.value })}
+                className="glass-input rounded-xl px-3 py-2"
+              />
+            </div>
+          </GlassCard>
+
+          {collectionsLoading || !collectionsReport ? (
+            <div className="h-44 rounded-2xl bg-white border border-[#E4E4E7] animate-pulse" />
+          ) : (
+            <>
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+                <StatCard icon={DollarSign} label="Total Collected Revenue" value={formatINR(collectionsReport.summary?.totalCollectedRevenue || 0)} subtext="Paid Cash + Online" accent="emerald" />
+                <StatCard icon={CreditCard} label="Online Collections" value={formatINR(collectionsReport.summary?.onlineCollected || 0)} subtext={`${collectionsReport.summary?.onlineCount || 0} payments`} accent="cyan" />
+                <StatCard icon={Banknote} label="Confirmed Cash (Paid)" value={formatINR(collectionsReport.summary?.confirmedCashCollected || 0)} subtext={`${collectionsReport.summary?.confirmedCashCount || 0} receipts`} accent="violet" />
+                <StatCard icon={AlertTriangle} label="Pending Cash (Uncollected)" value={formatINR(collectionsReport.summary?.pendingCashAmount || 0)} subtext="Excluded from revenue" accent="amber" />
+              </div>
+
+              {(collectionsReport.byStaff || []).length > 0 && (
+                <GlassCard className="p-6 space-y-3">
+                  <h3 className="text-base font-bold text-[#18181B] font-display">Staff-Wise Cash Collection Breakdown</h3>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
+                    {collectionsReport.byStaff.map((s) => (
+                      <div key={s.staffId} className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-1">
+                        <p className="font-bold text-[#18181B]">{s.staffName}</p>
+                        <p className="font-mono text-[#065F46]">Confirmed Cash: {formatINR(s.confirmedCash)} ({s.confirmedCount})</p>
+                        <p className="font-mono text-[#B45309]">Pending Cash: {formatINR(s.pendingCash)} ({s.pendingCount})</p>
+                      </div>
+                    ))}
+                  </div>
+                </GlassCard>
+              )}
+
+              <GlassCard className="p-6 space-y-3">
+                <h3 className="text-base font-bold text-[#18181B] font-display">
+                  Transactions ({collectionsReport.transactions?.length || 0})
+                </h3>
+                {(collectionsReport.transactions || []).length === 0 ? (
+                  <p className="text-xs text-[#71717A]">No payment transactions match these filters.</p>
+                ) : (
+                  <div className="space-y-2.5 max-h-[460px] overflow-y-auto pr-1 text-xs">
+                    {collectionsReport.transactions.map((p) => (
+                      <div key={p._id} className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3">
+                        <div className="space-y-0.5 min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono font-bold text-[#065F46]">{p.transactionId}</span>
+                            <StatusBadge color={p.paymentMethod === 'cash' ? 'amber' : 'cyan'}>
+                              {p.paymentMethod}
+                            </StatusBadge>
+                            <StatusBadge color={['paid', 'succeeded'].includes(p.paymentStatus) ? 'emerald' : p.paymentStatus === 'pending' ? 'amber' : 'rose'}>
+                              {p.paymentStatus}
+                            </StatusBadge>
+                          </div>
+                          <p className="font-semibold text-[#18181B]">{p.payerName} • {p.event?.title}</p>
+                          <p className="text-[#71717A] font-mono">
+                            {p.ticket?.ticketCode || p.tierName} {p.staffMember?.name ? `• Staff: ${p.staffMember.name}` : ''}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-3">
+                          <span className="font-mono font-bold text-sm text-[#18181B]">{formatINR(p.totalAmount)}</span>
+                          {p.paymentMethod === 'cash' && p.paymentStatus === 'pending' && (
+                            <NeonButton
+                              size="sm"
+                              variant="emerald"
+                              disabled={confirmingCashId === p._id}
+                              onClick={() => handleConfirmOrganizerCash(p._id)}
+                            >
+                              {confirmingCashId === p._id ? 'Confirming...' : 'Confirm Cash Paid'}
+                            </NeonButton>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </GlassCard>
+            </>
+          )}
+        </div>
+      )}
+
       {/* AI Architect Modal */}
       <AIArchitectModal
         open={architectOpen}
@@ -2475,18 +3728,42 @@ export function OrganizerDashboard() {
                 </div>
               ))}
             </div>
-            <div className="flex justify-end gap-3 pt-2">
-              <NeonButton variant="glass" onClick={() => setPricingModal(null)}>Close</NeonButton>
-              <NeonButton variant="amber" onClick={() => handleApplyPricing(pricingModal.eventId)}>
-                <Sparkles className="w-4 h-4" /> Apply Prices Live
-              </NeonButton>
-            </div>
+            {(() => {
+              const targetPricingEv = events.find((e) => String(e._id) === String(pricingModal.eventId));
+              const pricingLocked = hasEventBeenPublished(targetPricingEv, nowTick);
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+                  {pricingLocked && (
+                    <span className="text-[11px] font-medium text-[#B45309]">
+                      {PUBLISHED_EDIT_LOCK_MESSAGE}
+                    </span>
+                  )}
+                  <div className="flex justify-end gap-3 ml-auto">
+                    <NeonButton variant="glass" onClick={() => setPricingModal(null)}>Close</NeonButton>
+                    {!pricingLocked && (
+                      <NeonButton variant="amber" onClick={() => handleApplyPricing(pricingModal.eventId)}>
+                        <Sparkles className="w-4 h-4" /> Apply Prices Live
+                      </NeonButton>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         )}
       </Modal>
 
-      {/* Manual Create Event Modal */}
-      <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Publish New Event">
+      {/* Manual Create / Edit Event Modal */}
+      <Modal
+        open={createOpen}
+        onClose={() => {
+          setCreateOpen(false);
+          setEditingEventId(null);
+        }}
+        title={editingEventId ? 'Edit Event' : 'Create New Event'}
+        subtitle={editingEventId ? 'Modify draft or scheduled event details before publication lock.' : 'Save as draft, schedule future publication, or publish immediately with custom venue & seats.'}
+        maxWidth="max-w-3xl"
+      >
         <form onSubmit={handleManualCreate} className="space-y-4">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-center">
             <img src={newEvent.coverImage || EVENT_IMAGE_PRESETS[0].url} alt="Cover Preview" className="w-full h-28 object-cover rounded-xl border border-[#E4E4E7]" />
@@ -2528,13 +3805,40 @@ export function OrganizerDashboard() {
           <input required value={newEvent.title} onChange={(e) => setNewEvent({ ...newEvent, title: e.target.value })} placeholder="Event Title" className="glass-input w-full rounded-xl px-4 py-2.5 text-sm" />
           <input value={newEvent.tagline} onChange={(e) => setNewEvent({ ...newEvent, tagline: e.target.value })} placeholder="Subtitle / Tagline" className="glass-input w-full rounded-xl px-4 py-2.5 text-sm" />
           <textarea required rows={3} value={newEvent.description} onChange={(e) => setNewEvent({ ...newEvent, description: e.target.value })} placeholder="Event overview..." className="glass-input w-full rounded-xl px-4 py-2.5 text-sm" />
-          <div className="grid grid-cols-2 gap-3">
-            <input value={newEvent.venueName} onChange={(e) => setNewEvent({ ...newEvent, venueName: e.target.value })} placeholder="Venue Name" className="glass-input rounded-xl px-3 py-2 text-sm" />
-            <input value={newEvent.city} onChange={(e) => setNewEvent({ ...newEvent, city: e.target.value })} placeholder="City" className="glass-input rounded-xl px-3 py-2 text-sm" />
+          <div className="space-y-2">
+            {lockedVenue && (
+              <div className="px-3 py-2 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[11px] text-[#065F46] flex items-center gap-1.5 font-medium">
+                <Lock className="w-3.5 h-3.5 shrink-0" />
+                Venue locked to your organisation&apos;s authorised venue: <strong>{lockedVenue.name}</strong> ({lockedVenue.city}).
+              </div>
+            )}
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <input
+                value={lockedVenue ? lockedVenue.name : newEvent.venueName}
+                readOnly={Boolean(lockedVenue)}
+                onChange={(e) => setNewEvent({ ...newEvent, venueName: e.target.value })}
+                placeholder="Custom Venue Name"
+                className={`glass-input rounded-xl px-3 py-2 text-sm ${lockedVenue ? 'opacity-80 bg-[#FAF9F6] cursor-not-allowed' : ''}`}
+              />
+              <input
+                value={lockedVenue ? lockedVenue.city : newEvent.city}
+                readOnly={Boolean(lockedVenue)}
+                onChange={(e) => setNewEvent({ ...newEvent, city: e.target.value })}
+                placeholder="City"
+                className={`glass-input rounded-xl px-3 py-2 text-sm ${lockedVenue ? 'opacity-80 bg-[#FAF9F6] cursor-not-allowed' : ''}`}
+              />
+              <input
+                value={lockedVenue ? (lockedVenue.address || newEvent.venueAddress) : newEvent.venueAddress}
+                readOnly={Boolean(lockedVenue && lockedVenue.address)}
+                onChange={(e) => setNewEvent({ ...newEvent, venueAddress: e.target.value })}
+                placeholder="Venue Address (Optional)"
+                className={`glass-input rounded-xl px-3 py-2 text-sm ${lockedVenue && lockedVenue.address ? 'opacity-80 bg-[#FAF9F6] cursor-not-allowed' : ''}`}
+              />
+            </div>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
-              <label className="text-xs font-semibold text-[#18181B] block mb-1">Start Date &amp; Time *</label>
+              <label className="text-xs font-semibold text-[#18181B] block mb-1">Event Start Date &amp; Time *</label>
               <input
                 required
                 type="datetime-local"
@@ -2544,7 +3848,7 @@ export function OrganizerDashboard() {
               />
             </div>
             <div>
-              <label className="text-xs font-semibold text-[#18181B] block mb-1">Closing Date &amp; Time *</label>
+              <label className="text-xs font-semibold text-[#18181B] block mb-1">Event Closing Date &amp; Time *</label>
               <input
                 required
                 type="datetime-local"
@@ -2554,30 +3858,100 @@ export function OrganizerDashboard() {
               />
             </div>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <select value={newEvent.category} onChange={(e) => setNewEvent({ ...newEvent, category: e.target.value })} className="glass-input rounded-xl px-3 py-2 text-sm">
-              {['AI & Tech', 'Business & Leadership', 'Design & Creative', 'Music & Culture', 'Health & Science', 'Startup & VC'].map((c) => <option key={c} value={c}>{c}</option>)}
-            </select>
-            <select value={newEvent.mode} onChange={(e) => setNewEvent({ ...newEvent, mode: e.target.value })} className="glass-input rounded-xl px-3 py-2 text-sm">
-              <option value="hybrid">Hybrid</option>
-              <option value="in-person">In-Person</option>
-              <option value="virtual">Virtual</option>
-            </select>
-          </div>
-          {newEvent.mode === 'virtual' ? (
-            <div className="grid grid-cols-3 gap-3">
-              <input value={newEvent.tierName} onChange={(e) => setNewEvent({ ...newEvent, tierName: e.target.value })} placeholder="Virtual Pass Name" className="glass-input rounded-xl px-3 py-2 text-sm" />
-              <input type="number" min={0} value={newEvent.tierPrice} onChange={(e) => setNewEvent({ ...newEvent, tierPrice: e.target.value })} placeholder="Price ₹" className="glass-input rounded-xl px-3 py-2 text-sm font-mono" />
-              <input type="number" min={1} value={newEvent.tierCapacity} onChange={(e) => setNewEvent({ ...newEvent, tierCapacity: e.target.value })} placeholder="Capacity" className="glass-input rounded-xl px-3 py-2 text-sm font-mono" />
+
+          <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="text-xs font-semibold text-[#18181B] block mb-1">Publishing Status *</label>
+              <select
+                value={newEvent.status}
+                onChange={(e) => setNewEvent({ ...newEvent, status: e.target.value })}
+                className="glass-input w-full rounded-xl px-3 py-2 text-xs font-semibold"
+              >
+                <option value="draft">Draft — Save private &amp; keep editing</option>
+                <option value="scheduled">Scheduled — Auto-publish at set date/time</option>
+                <option value="published">Publish Now — Go live &amp; lock editing</option>
+              </select>
             </div>
-          ) : (
-            <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-2.5 text-xs">
-              <div className="flex items-center justify-between">
-                <span className="font-bold text-[#18181B]">Venue Seat Section Pricing (Single Source of Truth)</span>
-                <span className="text-[11px] font-mono text-[#065F46]">Ticket tiers sync to seat prices</span>
+            {newEvent.status === 'scheduled' && (
+              <div>
+                <label className="text-xs font-semibold text-[#18181B] block mb-1">Scheduled Publishing Date &amp; Time *</label>
+                <input
+                  required
+                  type="datetime-local"
+                  value={newEvent.publishedAt}
+                  onChange={(e) => setNewEvent({ ...newEvent, publishedAt: e.target.value })}
+                  className="glass-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-start">
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-semibold text-[#18181B] block">Event Category *</label>
+              {(() => {
+                const PRESETS = ['AI & Tech', 'Business & Leadership', 'Design & Creative', 'Music & Culture', 'Health & Science', 'Startup & VC'];
+                const isCustomCat = !PRESETS.includes(newEvent.category);
+                return (
+                  <div className="space-y-1.5">
+                    <select
+                      value={isCustomCat ? '__custom__' : newEvent.category}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setNewEvent({ ...newEvent, category: val === '__custom__' ? '' : val });
+                      }}
+                      className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                    >
+                      {PRESETS.map((c) => <option key={c} value={c}>{c}</option>)}
+                      <option value="__custom__">+ Custom Category...</option>
+                    </select>
+                    {isCustomCat && (
+                      <input
+                        required
+                        maxLength={80}
+                        value={newEvent.category}
+                        onChange={(e) => setNewEvent({ ...newEvent, category: e.target.value })}
+                        placeholder="Type custom category (e.g. FinTech Expo, Classical Gala)"
+                        className="glass-input w-full rounded-xl px-3 py-2 text-sm"
+                      />
+                    )}
+                  </div>
+                );
+              })()}
+            </div>
+            <div className="px-3 py-2.5 sm:mt-5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-xs font-semibold text-[#065F46] flex items-center gap-1.5">
+              <Armchair className="w-3.5 h-3.5 shrink-0" /> In-Person Venue Event Only
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs font-semibold text-[#18181B] cursor-pointer">
+            <input
+              type="checkbox"
+              checked={newEvent.seatEnabled}
+              onChange={(e) => setNewEvent({ ...newEvent, seatEnabled: e.target.checked })}
+              className="w-4 h-4 accent-[#065F46]"
+            />
+            Enable Custom Venue Seat Map Selection (leave unchecked for custom non-seated registration categories)
+          </label>
+
+          {newEvent.seatEnabled ? (
+            <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-3 text-xs">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <input
+                  value={newEvent.stageLabel}
+                  onChange={(e) => setNewEvent({ ...newEvent, stageLabel: e.target.value })}
+                  placeholder="Custom Stage / Hall Label (e.g. Main Stage)"
+                  className="glass-input rounded-xl px-3 py-2"
+                />
+                <input
+                  value={newEvent.layoutType}
+                  onChange={(e) => setNewEvent({ ...newEvent, layoutType: e.target.value })}
+                  placeholder="Custom Layout Name (e.g. Open Floor, Arena, Hall)"
+                  className="glass-input rounded-xl px-3 py-2"
+                />
               </div>
               {newEvent.seatSections.map((sec, idx) => (
-                <div key={idx} className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                <div key={idx} className="grid grid-cols-2 sm:grid-cols-6 gap-2 items-center">
                   <input
                     value={sec.name}
                     onChange={(e) => {
@@ -2585,8 +3959,8 @@ export function OrganizerDashboard() {
                       next[idx] = { ...next[idx], name: e.target.value };
                       setNewEvent({ ...newEvent, seatSections: next });
                     }}
-                    placeholder="Seat Section"
-                    className="glass-input rounded-xl px-2.5 py-1.5"
+                    placeholder="Section Name"
+                    className="glass-input rounded-xl px-2.5 py-1.5 sm:col-span-2"
                   />
                   <input
                     value={sec.rowLabelsText}
@@ -2595,13 +3969,13 @@ export function OrganizerDashboard() {
                       next[idx] = { ...next[idx], rowLabelsText: e.target.value };
                       setNewEvent({ ...newEvent, seatSections: next });
                     }}
-                    placeholder="Rows: A, B"
+                    placeholder="Rows (e.g. A, B)"
                     className="glass-input rounded-xl px-2.5 py-1.5 font-mono uppercase"
                   />
                   <input
                     type="number"
-                    min={2}
-                    max={24}
+                    min={1}
+                    max={40}
                     value={sec.seatsPerRow}
                     onChange={(e) => {
                       const next = [...newEvent.seatSections];
@@ -2620,16 +3994,144 @@ export function OrganizerDashboard() {
                       next[idx] = { ...next[idx], price: Number(e.target.value) };
                       setNewEvent({ ...newEvent, seatSections: next });
                     }}
-                    placeholder="Seat Price ₹"
+                    placeholder="Fee ₹"
                     className="glass-input rounded-xl px-2.5 py-1.5 font-mono"
                   />
+                  <div className="flex items-center gap-1.5">
+                    <select
+                      value={sec.color || 'cyan'}
+                      onChange={(e) => {
+                        const next = [...newEvent.seatSections];
+                        next[idx] = { ...next[idx], color: e.target.value };
+                        setNewEvent({ ...newEvent, seatSections: next });
+                      }}
+                      className="glass-input flex-1 rounded-xl px-2 py-1.5 text-xs"
+                    >
+                      {['cyan', 'amber', 'emerald', 'violet', 'rose'].map((c) => <option key={c} value={c}>{c}</option>)}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = newEvent.seatSections.filter((_, i) => i !== idx);
+                        setNewEvent({ ...newEvent, seatSections: next });
+                      }}
+                      className="p-1.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer"
+                      title="Remove Section"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+              <NeonButton
+                type="button"
+                variant="glass"
+                size="sm"
+                onClick={() =>
+                  setNewEvent({
+                    ...newEvent,
+                    seatSections: [...newEvent.seatSections, { name: '', color: 'cyan', price: 0, rowLabelsText: 'A', seatsPerRow: 10 }]
+                  })
+                }
+              >
+                <Plus className="w-3.5 h-3.5" /> Add Custom Seat Section
+              </NeonButton>
+            </div>
+          ) : (
+            <div className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-2.5 text-xs">
+              <div className="flex items-center justify-between">
+                <span className="font-bold text-[#18181B]">Custom Registration Tiers / Categories</span>
+                <NeonButton
+                  type="button"
+                  variant="glass"
+                  size="sm"
+                  onClick={() =>
+                    setNewEvent({
+                      ...newEvent,
+                      customTiers: [...newEvent.customTiers, { name: '', price: 0, capacity: 100 }]
+                    })
+                  }
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Tier
+                </NeonButton>
+              </div>
+              {newEvent.customTiers.map((t, idx) => (
+                <div key={idx} className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-center">
+                  <input
+                    value={t.name}
+                    onChange={(e) => {
+                      const next = [...newEvent.customTiers];
+                      next[idx] = { ...next[idx], name: e.target.value };
+                      setNewEvent({ ...newEvent, customTiers: next });
+                    }}
+                    placeholder="Category Name"
+                    className="glass-input rounded-xl px-3 py-1.5 sm:col-span-2"
+                  />
+                  <input
+                    type="number"
+                    min={0}
+                    value={t.price}
+                    onChange={(e) => {
+                      const next = [...newEvent.customTiers];
+                      next[idx] = { ...next[idx], price: Number(e.target.value) };
+                      setNewEvent({ ...newEvent, customTiers: next });
+                    }}
+                    placeholder="Fee ₹ (0 = Free)"
+                    className="glass-input rounded-xl px-3 py-1.5 font-mono"
+                  />
+                  <div className="flex items-center gap-1.5">
+                    <input
+                      type="number"
+                      min={1}
+                      value={t.capacity}
+                      onChange={(e) => {
+                        const next = [...newEvent.customTiers];
+                        next[idx] = { ...next[idx], capacity: Number(e.target.value) };
+                        setNewEvent({ ...newEvent, customTiers: next });
+                      }}
+                      placeholder="Spots"
+                      className="glass-input w-full rounded-xl px-3 py-1.5 font-mono"
+                    />
+                    {newEvent.customTiers.length > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const next = newEvent.customTiers.filter((_, i) => i !== idx);
+                          setNewEvent({ ...newEvent, customTiers: next });
+                        }}
+                        className="p-1.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer"
+                        title="Remove Tier"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
           )}
+
           <div className="flex justify-end gap-2">
-            <NeonButton variant="glass" onClick={() => setCreateOpen(false)}>Cancel</NeonButton>
-            <NeonButton type="submit" variant="cyan">Publish Event</NeonButton>
+            <NeonButton
+              variant="glass"
+              onClick={() => {
+                setCreateOpen(false);
+                setEditingEventId(null);
+              }}
+            >
+              Cancel
+            </NeonButton>
+            <NeonButton type="submit" variant="cyan">
+              {editingEventId
+                ? newEvent.status === 'published'
+                  ? 'Save & Publish Now'
+                  : 'Save Event Changes'
+                : newEvent.status === 'draft'
+                ? 'Save Draft'
+                : newEvent.status === 'scheduled'
+                ? 'Schedule Publish'
+                : 'Publish Event'}
+            </NeonButton>
           </div>
         </form>
       </Modal>
@@ -2637,9 +4139,12 @@ export function OrganizerDashboard() {
       {/* Broadcast Announcement Modal */}
       <Modal open={announceOpen} onClose={() => setAnnounceOpen(false)} title="Broadcast Live Announcement">
         <form onSubmit={handleBroadcast} className="space-y-4">
-          <select value={announceForm.eventId} onChange={(e) => setAnnounceForm({ ...announceForm, eventId: e.target.value })} className="glass-input w-full rounded-xl px-4 py-2.5 text-sm">
-            {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-          </select>
+          {renderScopedEventControl(
+            announceForm.eventId,
+            (nextId) => setAnnounceForm({ ...announceForm, eventId: nextId }),
+            events,
+            { className: 'glass-input w-full rounded-xl px-4 py-2.5 text-sm' }
+          )}
           <input required value={announceForm.title} onChange={(e) => setAnnounceForm({ ...announceForm, title: e.target.value })} placeholder="Announcement Headline" className="glass-input w-full rounded-xl px-4 py-2.5 text-sm" />
           <textarea required rows={3} value={announceForm.message} onChange={(e) => setAnnounceForm({ ...announceForm, message: e.target.value })} placeholder="Message sent via Socket.IO & notifications..." className="glass-input w-full rounded-xl px-4 py-2.5 text-sm" />
           <div className="flex justify-end gap-2">
@@ -2657,32 +4162,38 @@ export function OrganizerDashboard() {
               <input type="checkbox" checked={seatDraft.enabled} onChange={(e) => setSeatDraft({ ...seatDraft, enabled: e.target.checked })} className="w-4 h-4 accent-[#065F46]" />
               Enable Seat Selection
             </label>
-            <input value={seatDraft.stageLabel} onChange={(e) => setSeatDraft({ ...seatDraft, stageLabel: e.target.value })} placeholder="Stage Label" className="glass-input rounded-xl px-3 py-2 text-xs" />
-            <select value={seatDraft.layoutType} onChange={(e) => setSeatDraft({ ...seatDraft, layoutType: e.target.value })} className="glass-input rounded-xl px-3 py-2 text-xs">
-              <option value="theater">Theater / Cinema</option>
-              <option value="arena">360° Arena</option>
-              <option value="conference">Conference Hall</option>
-            </select>
+            <input value={seatDraft.stageLabel} onChange={(e) => setSeatDraft({ ...seatDraft, stageLabel: e.target.value })} placeholder="Custom Stage / Floor Label" className="glass-input rounded-xl px-3 py-2 text-xs" />
+            <input value={seatDraft.layoutType} onChange={(e) => setSeatDraft({ ...seatDraft, layoutType: e.target.value })} placeholder="Custom Layout Name" className="glass-input rounded-xl px-3 py-2 text-xs" />
           </div>
           <p className="text-[11px] text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-3 py-2">
-            Venue ticket tiers &amp; checkout pricing are controlled strictly by these Seat Section prices.
+            Venue categories &amp; checkout pricing sync automatically from your custom Seat Section configuration.
           </p>
           <div className="space-y-3">
             {seatDraft.sections.map((sec, idx) => (
-              <div key={idx} className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] grid grid-cols-2 sm:grid-cols-5 gap-2.5">
-                <input value={sec.name} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], name: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Section Name" className="glass-input rounded-xl px-3 py-1.5 text-xs" />
-                <input value={sec.rowLabelsText} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], rowLabelsText: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Rows: A, B" className="glass-input rounded-xl px-3 py-1.5 text-xs font-mono" />
-                <input type="number" min={2} max={20} value={sec.seatsPerRow} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], seatsPerRow: Number(e.target.value) }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Cols" className="glass-input rounded-xl px-3 py-1.5 text-xs font-mono" />
+              <div key={idx} className="p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] grid grid-cols-2 sm:grid-cols-6 gap-2.5 items-center">
+                <input value={sec.name} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], name: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Section Name" className="glass-input rounded-xl px-3 py-1.5 text-xs sm:col-span-2" />
+                <input value={sec.rowLabelsText} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], rowLabelsText: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Rows: A, B" className="glass-input rounded-xl px-3 py-1.5 text-xs font-mono uppercase" />
+                <input type="number" min={1} max={40} value={sec.seatsPerRow} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], seatsPerRow: Number(e.target.value) }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Cols" className="glass-input rounded-xl px-3 py-1.5 text-xs font-mono" />
                 <input type="number" min={0} value={sec.price} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], price: Number(e.target.value) }; setSeatDraft({ ...seatDraft, sections: c }); }} placeholder="Price ₹" className="glass-input rounded-xl px-3 py-1.5 text-xs font-mono" />
-                <select value={sec.color} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], color: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} className="glass-input rounded-xl px-3 py-1.5 text-xs">
-                  {['amber', 'cyan', 'violet', 'emerald', 'rose'].map((c) => <option key={c} value={c}>{c}</option>)}
-                </select>
+                <div className="flex items-center gap-1.5">
+                  <select value={sec.color || 'cyan'} onChange={(e) => { const c = [...seatDraft.sections]; c[idx] = { ...c[idx], color: e.target.value }; setSeatDraft({ ...seatDraft, sections: c }); }} className="glass-input flex-1 rounded-xl px-2 py-1.5 text-xs">
+                    {['amber', 'cyan', 'violet', 'emerald', 'rose'].map((c) => <option key={c} value={c}>{c}</option>)}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setSeatDraft({ ...seatDraft, sections: seatDraft.sections.filter((_, i) => i !== idx) })}
+                    className="p-1.5 rounded-lg bg-[#FFF1F2] text-[#E11D48] cursor-pointer"
+                    title="Remove Section"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
               </div>
             ))}
           </div>
           <div className="flex justify-between gap-2">
-            <NeonButton type="button" variant="glass" size="sm" onClick={() => setSeatDraft({ ...seatDraft, sections: [...seatDraft.sections, { name: 'New Section', tierName: 'General Pass', color: 'emerald', price: 1499, rowLabelsText: 'H, I', seatsPerRow: 10 }] })}>
-              <Plus className="w-3.5 h-3.5" /> Add Section
+            <NeonButton type="button" variant="glass" size="sm" onClick={() => setSeatDraft({ ...seatDraft, sections: [...seatDraft.sections, { name: '', tierName: '', color: 'cyan', price: 0, rowLabelsText: 'A', seatsPerRow: 10 }] })}>
+              <Plus className="w-3.5 h-3.5" /> Add Custom Section
             </NeonButton>
             <div className="flex gap-2">
               <NeonButton variant="glass" onClick={() => setSeatDesignerEvent(null)}>Cancel</NeonButton>
@@ -2693,34 +4204,30 @@ export function OrganizerDashboard() {
       </Modal>
 
       {/* Add / Assign Ground Staff Modal */}
-      <Modal open={staffModalOpen} onClose={() => setStaffModalOpen(false)} title="Add Ground Staff Employee" subtitle="Create a new staff login or assign existing crew to an event gate.">
+      <Modal open={staffModalOpen} onClose={() => setStaffModalOpen(false)} title="Invite & Assign Ground Staff" subtitle="Send a passwordless activation invitation and assign event-level permissions.">
         <form onSubmit={handleAssignStaff} className="space-y-4">
           <div className="flex p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
             <button type="button" onClick={() => setStaffForm({ ...staffForm, mode: 'new' })} className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${staffForm.mode === 'new' ? 'bg-[#065F46] text-white' : 'text-[#71717A]'}`}>
-              Create New Employee
+              Invite New Employee
             </button>
             <button type="button" onClick={() => setStaffForm({ ...staffForm, mode: 'existing' })} className={`flex-1 py-1.5 rounded-lg text-xs font-semibold cursor-pointer ${staffForm.mode === 'existing' ? 'bg-[#065F46] text-white' : 'text-[#71717A]'}`}>
               Assign Existing Staff
             </button>
           </div>
-          <select required value={staffForm.eventId} onChange={(e) => setStaffForm({ ...staffForm, eventId: e.target.value })} className="glass-input w-full rounded-xl px-4 py-2.5 text-sm">
-            {events.map((ev) => <option key={ev._id} value={ev._id}>{ev.title}</option>)}
-          </select>
+          {renderScopedEventControl(
+            staffForm.eventId,
+            (nextId) => setStaffForm({ ...staffForm, eventId: nextId }),
+            events,
+            { className: 'glass-input w-full rounded-xl px-4 py-2.5 text-sm' }
+          )}
           {staffForm.mode === 'existing' ? (
             <select value={staffForm.existingStaffId} onChange={(e) => setStaffForm({ ...staffForm, existingStaffId: e.target.value })} className="glass-input w-full rounded-xl px-4 py-2.5 text-sm">
               {staffDirectory.map((s) => <option key={s._id} value={s._id}>{s.name} ({s.email})</option>)}
             </select>
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <input required value={staffForm.name} onChange={(e) => setStaffForm({ ...staffForm, name: e.target.value })} placeholder="Employee Full Name" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
               <input required type="email" value={staffForm.email} onChange={(e) => setStaffForm({ ...staffForm, email: e.target.value })} placeholder="staff.name@eventra.in" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
-              <PasswordInput
-                required
-                autoComplete="new-password"
-                value={staffForm.password}
-                onChange={(e) => setStaffForm({ ...staffForm, password: e.target.value })}
-                placeholder="Min 6 characters"
-              />
               <input value={staffForm.phone} onChange={(e) => setStaffForm({ ...staffForm, phone: e.target.value })} placeholder="Phone (+91 ...)" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
             </div>
           )}
@@ -2730,10 +4237,36 @@ export function OrganizerDashboard() {
             </select>
             <input required value={staffForm.assignedGate} onChange={(e) => setStaffForm({ ...staffForm, assignedGate: e.target.value })} placeholder="Assigned Gate / Counter #" className="glass-input rounded-xl px-3.5 py-2 text-sm" />
           </div>
+          <div className="space-y-1.5">
+            <label className="text-xs font-semibold text-[#18181B] block">Event Permissions</label>
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              {STAFF_PERMISSION_OPTIONS.map((opt) => {
+                const checked = staffForm.permissions.includes(opt.key);
+                return (
+                  <label key={opt.key} className="flex items-center gap-2 p-2 rounded-lg border border-[#E4E4E7] bg-[#FAF9F6] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setStaffForm((f) => ({
+                          ...f,
+                          permissions: checked
+                            ? f.permissions.filter((p) => p !== opt.key)
+                            : [...f.permissions, opt.key]
+                        }))
+                      }
+                      className="w-3.5 h-3.5 accent-[#065F46]"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
           <input
             value={staffForm.counterNotes}
             onChange={(e) => setStaffForm({ ...staffForm, counterNotes: e.target.value })}
-            placeholder="Counter Desk Instructions / Shift Brief (sent in staff onboarding email)"
+            placeholder="Counter Desk Instructions / Shift Brief (included in invitation email)"
             className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
           />
           <label className="flex items-center gap-2.5 text-xs text-[#065F46] bg-[#ECFDF5] border border-[#A7F3D0] rounded-xl px-3 py-2.5 cursor-pointer">
@@ -2743,7 +4276,7 @@ export function OrganizerDashboard() {
               onChange={(e) => setStaffForm({ ...staffForm, sendEmailNow: e.target.checked })}
               className="w-4 h-4 accent-[#065F46]"
             />
-            Email login credentials, temporary password, counter assignment, and website login link upon saving (you can also re-mail anytime from the roster).
+            Send secure single-use activation email &amp; private Ground Staff login URL now (staff creates their own password).
           </label>
           <div className="grid grid-cols-2 gap-3">
             <div>
@@ -2757,17 +4290,74 @@ export function OrganizerDashboard() {
           </div>
           <div className="flex justify-end gap-2">
             <NeonButton variant="glass" onClick={() => setStaffModalOpen(false)}>Cancel</NeonButton>
-            <NeonButton type="submit" variant="emerald">Save &amp; Assign Staff</NeonButton>
+            <NeonButton type="submit" variant="emerald">Save &amp; Invite Staff</NeonButton>
           </div>
         </form>
       </Modal>
 
-      {/* Mail Credentials & Website Login Link Modal */}
+      {/* Edit Staff Permissions Modal */}
+      <Modal
+        open={Boolean(editingStaffTarget)}
+        onClose={() => setEditingStaffTarget(null)}
+        title="Manage Staff Permissions & Status"
+        subtitle={editingStaffTarget ? `${editingStaffTarget.staffUser?.name} — ${editingStaffTarget.event?.title}` : ''}
+      >
+        {editingStaffTarget && (
+          <form onSubmit={handleSaveStaffEdits} className="space-y-4 text-xs">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <input
+                value={editingStaffForm.assignedGate}
+                onChange={(e) => setEditingStaffForm({ ...editingStaffForm, assignedGate: e.target.value })}
+                placeholder="Assigned Gate"
+                className="glass-input rounded-xl px-3.5 py-2"
+              />
+              <select
+                value={editingStaffForm.status}
+                onChange={(e) => setEditingStaffForm({ ...editingStaffForm, status: e.target.value })}
+                className="glass-input rounded-xl px-3.5 py-2"
+              >
+                <option value="active">Active</option>
+                <option value="inactive">Inactive</option>
+                <option value="revoked">Revoked</option>
+              </select>
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {STAFF_PERMISSION_OPTIONS.map((opt) => {
+                const checked = editingStaffForm.permissions.includes(opt.key);
+                return (
+                  <label key={opt.key} className="flex items-center gap-2 p-2.5 rounded-lg border border-[#E4E4E7] bg-[#FAF9F6] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={() =>
+                        setEditingStaffForm((f) => ({
+                          ...f,
+                          permissions: checked
+                            ? f.permissions.filter((p) => p !== opt.key)
+                            : [...f.permissions, opt.key]
+                        }))
+                      }
+                      className="w-3.5 h-3.5 accent-[#065F46]"
+                    />
+                    <span>{opt.label}</span>
+                  </label>
+                );
+              })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <NeonButton variant="glass" onClick={() => setEditingStaffTarget(null)}>Cancel</NeonButton>
+              <NeonButton type="submit" variant="emerald">Save Permissions</NeonButton>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Resend Ground Staff Invitation Email Modal */}
       <Modal
         open={Boolean(mailStaffTarget)}
         onClose={() => setMailStaffTarget(null)}
-        title="Mail Staff Credentials & Login Link"
-        subtitle={mailStaffTarget ? `Send clean login details and Eventra portal link to ${mailStaffTarget.staffUser?.name}` : ''}
+        title="Resend Ground Staff Invitation"
+        subtitle={mailStaffTarget ? `Email dedicated login portal & fresh activation link to ${mailStaffTarget.staffUser?.name}` : ''}
       >
         {mailStaffTarget && (
           <form onSubmit={handleSendStaffCredentials} className="space-y-4 text-xs">
@@ -2778,60 +4368,19 @@ export function OrganizerDashboard() {
               </div>
               <p className="font-mono text-[#71717A]">Recipient Email: <span className="text-[#18181B]">{mailStaffTarget.staffUser?.email}</span></p>
               <p className="text-[#71717A]">{mailStaffTarget.event?.title} • {mailStaffTarget.assignedGate}</p>
-              <p className="font-mono text-[#065F46]">Website Login Link: {window.location.origin}/auth</p>
+              <p className="font-mono text-[#065F46]">Private Login URL: {window.location.origin}/staff-portal/login</p>
             </div>
 
-            <div className="space-y-2">
-              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#E4E4E7] bg-white cursor-pointer">
-                <input
-                  type="radio"
-                  name="credResetMode"
-                  checked={mailStaffForm.resetPassword}
-                  onChange={() => setMailStaffForm((f) => ({ ...f, resetPassword: true }))}
-                  className="mt-0.5 accent-[#065F46]"
-                />
-                <div>
-                  <p className="font-semibold text-[#18181B] flex items-center gap-1.5">
-                    <KeyRound className="w-3.5 h-3.5 text-[#065F46]" /> Issue &amp; Email Fresh Temporary Password + Login Link
-                  </p>
-                  <p className="text-[#71717A] mt-0.5">Generates a new working password (or enter one below), updates the staff account, and sends clean credentials.</p>
-                </div>
-              </label>
-
-              <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#E4E4E7] bg-white cursor-pointer">
-                <input
-                  type="radio"
-                  name="credResetMode"
-                  checked={!mailStaffForm.resetPassword}
-                  onChange={() => setMailStaffForm((f) => ({ ...f, resetPassword: false, temporaryPassword: '' }))}
-                  className="mt-0.5 accent-[#065F46]"
-                />
-                <div>
-                  <p className="font-semibold text-[#18181B]">Email Website Login Link &amp; Shift Details Only</p>
-                  <p className="text-[#71717A] mt-0.5">Keeps their existing password unchanged and sends the portal URL + gate assignment.</p>
-                </div>
-              </label>
+            <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
+              No plaintext passwords are ever generated or emailed. If this staff account is pending activation, a fresh single-use 48-hour activation link is included.
             </div>
-
-            {mailStaffForm.resetPassword && (
-              <div>
-                <label className="font-semibold text-[#18181B] block mb-1">Custom Password (Optional, min 6 chars)</label>
-                <PasswordInput
-                  required={false}
-                  autoComplete="new-password"
-                  value={mailStaffForm.temporaryPassword}
-                  onChange={(e) => setMailStaffForm((f) => ({ ...f, temporaryPassword: e.target.value }))}
-                  placeholder="Blank = auto-generate temporary password"
-                />
-              </div>
-            )}
 
             <div>
-              <label className="font-semibold text-[#18181B] block mb-1">Message / Reporting Instructions (Optional)</label>
+              <label className="font-semibold text-[#18181B] block mb-1">Reporting Instructions (Optional)</label>
               <textarea
                 rows={2}
                 value={mailStaffForm.customMessage}
-                onChange={(e) => setMailStaffForm((f) => ({ ...f, customMessage: e.target.value }))}
+                onChange={(e) => setMailStaffForm({ ...mailStaffForm, customMessage: e.target.value })}
                 placeholder="e.g., Please report at Gate 1 by 8:00 AM with your ID badge."
                 className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
               />
@@ -2840,12 +4389,22 @@ export function OrganizerDashboard() {
             <div className="flex justify-end gap-2 pt-1">
               <NeonButton variant="glass" onClick={() => setMailStaffTarget(null)}>Cancel</NeonButton>
               <NeonButton type="submit" variant="emerald" disabled={mailingStaff}>
-                <Send className="w-3.5 h-3.5" /> {mailingStaff ? 'Sending Mail...' : 'Send Credentials Email'}
+                <Send className="w-3.5 h-3.5" /> {mailingStaff ? 'Sending Invitation...' : 'Send Staff Invitation'}
               </NeonButton>
             </div>
           </form>
         )}
       </Modal>
+
+      <ComplaintThreadDrawer
+        open={Boolean(activeComplaint)}
+        inquiry={activeComplaint}
+        onClose={() => setActiveComplaint(null)}
+        onInquiryUpdated={(updated) => {
+          setActiveComplaint(updated);
+          loadAll();
+        }}
+      />
     </DashboardLayout>
   );
 }

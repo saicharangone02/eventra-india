@@ -71,6 +71,7 @@ import { connectDB } from './config/db.js';
 import { env } from './config/env.js';
 import { sweepExpiredEventPolls } from './controllers/interactionController.js';
 import { sweepExpiredEvents } from './controllers/eventController.js';
+import { syncPlatformIsolationAndInPersonData } from './utils/startupSync.js';
 
 const app = createApp();
 let readyPromise = null;
@@ -91,6 +92,12 @@ function attachSocketHandlers(io) {
     socket.on('leave:vendorTask', (taskId) => {
       if (isObjectId(taskId)) socket.leave(`vendorTask:${taskId}`);
     });
+    socket.on('join:inquiry', (inquiryId) => {
+      if (isObjectId(inquiryId)) socket.join(`inquiry:${inquiryId}`);
+    });
+    socket.on('leave:inquiry', (inquiryId) => {
+      if (isObjectId(inquiryId)) socket.leave(`inquiry:${inquiryId}`);
+    });
   });
 }
 
@@ -98,6 +105,9 @@ async function ensureInitialized(io = null) {
   if (!readyPromise) {
     readyPromise = (async () => {
       await connectDB();
+      await syncPlatformIsolationAndInPersonData().catch((err) => {
+        console.warn('[STARTUP SYNC WARNING]', err?.message || err);
+      });
       await sweepExpiredEvents(io).catch(() => {});
       await sweepExpiredEventPolls(io).catch(() => {});
     })().catch((err) => {

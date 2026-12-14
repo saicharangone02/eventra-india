@@ -17,12 +17,6 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
   const totalSold = tiers.reduce((s, t) => s + t.sold, 0);
   const fillPct = Math.min(100, Math.round((totalSold / totalCap) * 100));
 
-  const modeColor = {
-    hybrid: 'cyan',
-    virtual: 'violet',
-    'in-person': 'emerald'
-  }[event.mode] || 'cyan';
-
   const startObj = event.startDate ? new Date(event.startDate) : null;
   const dayNum = startObj ? startObj.toLocaleDateString('en-IN', { day: '2-digit' }) : '';
   const monthShort = startObj ? startObj.toLocaleDateString('en-IN', { month: 'short' }).toUpperCase() : '';
@@ -44,7 +38,7 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
 
         <div className="absolute top-3 left-3 right-3 flex items-start justify-between gap-2">
           <div className="flex items-center gap-1.5 flex-wrap">
-            <StatusBadge color={modeColor}>{event.mode}</StatusBadge>
+            <StatusBadge color="emerald">In-Person Venue</StatusBadge>
             {event.seatMap?.enabled && (
               <StatusBadge color="amber">
                 <Armchair className="w-3 h-3" /> Reserved Seats
@@ -58,6 +52,11 @@ export function EventCard({ event, matchReason, bookmarked, onToggleBookmark }) 
             {canRegister && (
               <StatusBadge color="emerald">Registrations Open</StatusBadge>
             )}
+            {lifecycle.phase === 'cutoff' && (
+              <StatusBadge color="rose">Booking Closed (6h Cutoff)</StatusBadge>
+            )}
+            {lifecycle.phase === 'draft' && <StatusBadge color="slate">Draft</StatusBadge>}
+            {lifecycle.phase === 'scheduled' && <StatusBadge color="amber">Scheduled</StatusBadge>}
             {!isLive && isEnded && <StatusBadge color="slate">{lifecycle.phase === 'cancelled' ? 'Cancelled' : 'Ended'}</StatusBadge>}
           </div>
 

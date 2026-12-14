@@ -1,11 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { useNavigate, Link } from 'react-router-dom';
+import { useNavigate, useSearchParams, Link } from 'react-router-dom';
 import {
   Building2, CalendarCheck2, FileCheck2, ShieldCheck, Upload,
   Landmark, ArrowLeft, LogIn, CheckCircle2, Sparkles, CreditCard, Mail, KeyRound
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
-import { useAuth } from '../context/AuthContext.jsx';
+import { useAuth, getRoleDashboardPath } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { ForgotPasswordModal } from '../components/auth/ForgotPasswordModal.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
@@ -32,9 +32,25 @@ export function PartnerPortalPage() {
   const { login, partnerRegister, refreshUser } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
+  const initialTrack = searchParams.get('track') === 'vendor' ? 'vendor' : 'organizer';
+  const initialMode = searchParams.get('mode') === 'signin' ? 'signin' : 'apply';
 
-  const [mode, setMode] = useState('apply');
-  const [partnerTrack, setPartnerTrack] = useState('organizer');
+  const [mode, setMode] = useState(initialMode);
+  const [partnerTrack, setPartnerTrack] = useState(initialTrack);
+  const [signInTrack, setSignInTrack] = useState(initialTrack);
+
+  useEffect(() => {
+    const paramMode = searchParams.get('mode');
+    if (paramMode === 'signin' || paramMode === 'apply') {
+      setMode(paramMode);
+    }
+    const paramTrack = searchParams.get('track');
+    if (paramTrack === 'organizer' || paramTrack === 'vendor') {
+      setPartnerTrack(paramTrack);
+      setSignInTrack(paramTrack);
+    }
+  }, [searchParams]);
   const [plansData, setPlansData] = useState(null);
   const [selectedPlanKey, setSelectedPlanKey] = useState('');
   const [pendingPlanOrder, setPendingPlanOrder] = useState(null);
@@ -52,6 +68,8 @@ export function PartnerPortalPage() {
     phone: '+91 ',
     password: '',
     organization: '',
+    venueName: '',
+    venueCity: '',
     title: '',
     accountHolderName: '',
     bankName: '',
@@ -69,7 +87,7 @@ export function PartnerPortalPage() {
   }, []);
 
   const docSchema = partnerTrack === 'organizer' ? ORGANIZER_DOCS : VENDOR_DOCS;
-  const activePlans = partnerTrack === 'organizer' ? (plansData?.organizerPlans || []) : (plansData?.vendorPlans || []);
+  const activePlans = partnerTrack === 'organizer' ? (plansData?.organizerPlans || []) : [];
 
   useEffect(() => {
     if (activePlans.length && !activePlans.some((p) => p.key === selectedPlanKey)) {
@@ -90,9 +108,9 @@ export function PartnerPortalPage() {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const user = await login(signInForm.email, signInForm.password);
+      const user = await login(signInForm.email, signInForm.password, signInTrack);
       toast(`Signed in as ${user.name}`, 'success');
-      navigate('/dashboard');
+      navigate(getRoleDashboardPath(user.role));
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -144,8 +162,16 @@ export function PartnerPortalPage() {
         phone: form.phone,
         password: form.password,
         organization: form.organization,
+        ...(partnerTrack === 'organizer' && form.venueName.trim()
+          ? {
+              assignedVenue: {
+                name: form.venueName.trim(),
+                city: form.venueCity.trim()
+              }
+            }
+          : {}),
         title: form.title,
-        planKey: selectedPlanObj?.key || '',
+        ...(partnerTrack === 'organizer' && selectedPlanObj?.key ? { planKey: selectedPlanObj.key } : {}),
         bankDetails: {
           accountHolderName: form.accountHolderName || form.organization,
           bankName: form.bankName,
@@ -158,7 +184,7 @@ export function PartnerPortalPage() {
       });
 
       setPartnerOtpOpen(false);
-      if (user.partnerPlan?.status === 'pending_payment' && selectedPlanObj?.key) {
+      if (partnerTrack === 'organizer' && user.partnerPlan?.status === 'pending_payment' && selectedPlanObj?.key) {
         toast('Email verified & account saved! Complete your subscription fee next to unlock KYC document upload.', 'info');
         const order = await apiRequest('/payments/create-order', {
           method: 'POST',
@@ -173,7 +199,7 @@ export function PartnerPortalPage() {
         return;
       }
 
-      toast(`Partner account created for ${user.organization}!`, 'success');
+      toast(`Partner account created for ${user.organization}! Upload your KYC documents to complete review.`, 'success');
       navigate('/dashboard');
     } catch (err) {
       toast(err.message, 'error');
@@ -228,8 +254,28 @@ export function PartnerPortalPage() {
             <StatusBadge color="emerald">Verified Partner Login</StatusBadge>
             <h2 className="text-2xl font-bold text-[#18181B] font-display mt-2">Partner Workspace Sign In</h2>
             <p className="text-xs text-[#71717A] mt-1">
-              Sign in to track your KYC approval status or open your Organizer / Vendor console.
+              Select your Partner role below to access your Organiser or Vendor workspace.
             </p>
+          </div>
+          <div className="grid grid-cols-2 p-1 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+            <button
+              type="button"
+              onClick={() => setSignInTrack('organizer')}
+              className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                signInTrack === 'organizer' ? 'bg-[#065F46] text-white' : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+            >
+              Organiser Login
+            </button>
+            <button
+              type="button"
+              onClick={() => setSignInTrack('vendor')}
+              className={`py-2 rounded-lg text-xs font-semibold transition-colors cursor-pointer ${
+                signInTrack === 'vendor' ? 'bg-[#B45309] text-white' : 'text-[#71717A] hover:text-[#18181B]'
+              }`}
+            >
+              Vendor Login
+            </button>
           </div>
           <form onSubmit={handlePartnerSignIn} className="space-y-4">
             <div>
@@ -391,6 +437,28 @@ export function PartnerPortalPage() {
                       placeholder="Min 6 chars (letters, numbers, symbols)"
                     />
                   </div>
+                  {partnerTrack === 'organizer' && (
+                    <>
+                      <div>
+                        <label className="text-[#18181B] block mb-1 font-semibold">Authorised Venue Name (Locks Hosting to Venue)</label>
+                        <input
+                          value={form.venueName}
+                          onChange={(e) => setForm({ ...form, venueName: e.target.value })}
+                          placeholder="e.g. BIEC Hall 1 or Jio World Garden"
+                          className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[#18181B] block mb-1 font-semibold">Authorised City</label>
+                        <input
+                          value={form.venueCity}
+                          onChange={(e) => setForm({ ...form, venueCity: e.target.value })}
+                          placeholder="e.g. Bengaluru"
+                          className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                        />
+                      </div>
+                    </>
+                  )}
                 </div>
               </div>
 
@@ -429,62 +497,83 @@ export function PartnerPortalPage() {
                 </div>
               </div>
 
-              <div className="space-y-3 pt-4 border-t border-[#E4E4E7]">
-                <p className="text-xs font-mono uppercase tracking-widest text-[#065F46] font-semibold flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5" /> Step 4 — Select Commercial Package &amp; Privileges ({partnerTrack === 'organizer' ? 'Organizer' : 'Vendor'})
-                </p>
-                <div className={`grid grid-cols-1 ${activePlans.length > 2 ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
-                  {activePlans.map((plan) => {
-                    const isSelected = selectedPlanObj?.key === plan.key;
-                    return (
-                      <button
-                        key={plan.key}
-                        type="button"
-                        onClick={() => setSelectedPlanKey(plan.key)}
-                        className={`text-left p-4 rounded-2xl border transition-all space-y-2.5 cursor-pointer flex flex-col justify-between ${
-                          isSelected
-                            ? 'bg-[#ECFDF5] border-[#065F46] ring-2 ring-[#065F46]/15'
-                            : 'bg-[#FAF9F6] border-[#E4E4E7] hover:border-[#065F46]'
-                        }`}
-                      >
-                        <div className="space-y-1.5">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-bold text-sm text-[#18181B] font-display">{plan.name}</span>
-                            <StatusBadge color={isSelected ? 'emerald' : 'violet'}>
-                              {isSelected ? 'Selected' : `${plan.commissionPercent}% fee`}
-                            </StatusBadge>
-                          </div>
-                          <p className="text-lg font-bold font-mono text-[#065F46]">
-                            {formatINR(plan.price)}{' '}
-                            <span className="text-[11px] font-normal text-[#71717A]">/ {plan.billingCycle}</span>
-                          </p>
-                          <p className="text-[11px] font-mono text-[#71717A]">
-                            Up to {plan.maxEvents} {partnerTrack === 'organizer' ? 'active events' : 'contracts'} • {plan.maxStaffPerEvent} crew/event
-                          </p>
-                          <ul className="space-y-1 text-[11px] text-[#52525B] pt-1">
-                            {(plan.features || []).map((f) => (
-                              <li key={f} className="flex items-start gap-1.5">
-                                <CheckCircle2 className="w-3 h-3 text-[#065F46] shrink-0 mt-0.5" />
-                                <span>{f}</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-                <p className="text-[11px] text-[#71717A]">
-                  Pay your selected subscription ({selectedPlanObj ? `${formatINR(Math.round(selectedPlanObj.price * 1.18))} incl. 18% GST` : 'selected tier'}) first, then upload your KYC documents to enter Super Admin approval.
-                </p>
-              </div>
+              {partnerTrack === 'organizer' ? (
+                <>
+                  <div className="space-y-3 pt-4 border-t border-[#E4E4E7]">
+                    <p className="text-xs font-mono uppercase tracking-widest text-[#065F46] font-semibold flex items-center gap-1.5">
+                      <Sparkles className="w-3.5 h-3.5" /> Step 4 — Select Commercial Package &amp; Privileges (Organizer)
+                    </p>
+                    <div className={`grid grid-cols-1 ${activePlans.length > 2 ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-3`}>
+                      {activePlans.map((plan) => {
+                        const isSelected = selectedPlanObj?.key === plan.key;
+                        return (
+                          <button
+                            key={plan.key}
+                            type="button"
+                            onClick={() => setSelectedPlanKey(plan.key)}
+                            className={`text-left p-4 rounded-2xl border transition-all space-y-2.5 cursor-pointer flex flex-col justify-between ${
+                              isSelected
+                                ? 'bg-[#ECFDF5] border-[#065F46] ring-2 ring-[#065F46]/15'
+                                : 'bg-[#FAF9F6] border-[#E4E4E7] hover:border-[#065F46]'
+                            }`}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center justify-between gap-2">
+                                <span className="font-bold text-sm text-[#18181B] font-display">{plan.name}</span>
+                                <StatusBadge color={isSelected ? 'emerald' : 'violet'}>
+                                  {isSelected ? 'Selected' : `${plan.commissionPercent}% fee`}
+                                </StatusBadge>
+                              </div>
+                              <p className="text-lg font-bold font-mono text-[#065F46]">
+                                {formatINR(plan.price)}{' '}
+                                <span className="text-[11px] font-normal text-[#71717A]">/ {plan.billingCycle}</span>
+                              </p>
+                              <p className="text-[11px] font-mono text-[#71717A]">
+                                Up to {plan.maxEvents} active events • {plan.maxStaffPerEvent} crew/event
+                              </p>
+                              <ul className="space-y-1 text-[11px] text-[#52525B] pt-1">
+                                {(plan.features || []).map((f) => (
+                                  <li key={f} className="flex items-start gap-1.5">
+                                    <CheckCircle2 className="w-3 h-3 text-[#065F46] shrink-0 mt-0.5" />
+                                    <span>{f}</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-[11px] text-[#71717A]">
+                      Pay your selected subscription ({selectedPlanObj ? `${formatINR(Math.round(selectedPlanObj.price * 1.18))} incl. 18% GST` : 'selected tier'}) first, then upload your KYC documents to enter Super Admin approval.
+                    </p>
+                  </div>
 
-              <NeonButton type="submit" variant="emerald" size="lg" className="w-full" disabled={submitting}>
-                <CreditCard className="w-4 h-4" />
-                {submitting
-                  ? 'Creating Account & Payment Order...'
-                  : `Register & Pay ${selectedPlanObj ? `${selectedPlanObj.name} (${formatINR(Math.round(selectedPlanObj.price * 1.18))})` : 'Subscription'}`}
-              </NeonButton>
+                  <NeonButton type="submit" variant="emerald" size="lg" className="w-full" disabled={submitting}>
+                    <CreditCard className="w-4 h-4" />
+                    {submitting
+                      ? 'Creating Account & Payment Order...'
+                      : `Register & Pay ${selectedPlanObj ? `${selectedPlanObj.name} (${formatINR(Math.round(selectedPlanObj.price * 1.18))})` : 'Subscription'}`}
+                  </NeonButton>
+                </>
+              ) : (
+                <>
+                  <div className="p-4 rounded-2xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-1.5 text-xs text-[#065F46]">
+                    <p className="font-bold flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 shrink-0" /> Zero Subscription Fees for Vendors (₹0 Onboarding)
+                    </p>
+                    <p className="text-[#18181B]">
+                      Vendors register and bid on Organizer RFPs with <strong>no subscription fees</strong>. A{' '}
+                      <strong className="font-mono text-[#065F46]">{plansData?.vendorFacilitationFeePercent ?? 4}%</strong> platform commission (set by Super Admin) applies only when you earn a settled contract payout.
+                    </p>
+                  </div>
+
+                  <NeonButton type="submit" variant="emerald" size="lg" className="w-full" disabled={submitting}>
+                    <CheckCircle2 className="w-4 h-4" />
+                    {submitting ? 'Sending Email Verification OTP...' : 'Verify Email & Register Free as Vendor'}
+                  </NeonButton>
+                </>
+              )}
             </form>
           </GlassCard>
 
@@ -515,7 +604,7 @@ export function PartnerPortalPage() {
                   <span>
                     {partnerTrack === 'organizer'
                       ? `Platform earns ${plansData?.ticketPlatformCommissionPercent ?? 5}% ticket commission + optional plan tier; request payouts anytime.`
-                      : `Vendors pay stall rent + shop setup cost (+18% GST) or bid on Organizer RFPs with milestone escrow release.`}
+                      : `Vendors pay ₹0 subscription fees. Organizers pay you for RFPs & work orders via escrow (Super Admin commission: ${plansData?.vendorFacilitationFeePercent ?? 4}%).`}
                   </span>
                 </li>
               </ul>
@@ -523,40 +612,58 @@ export function PartnerPortalPage() {
 
             <GlassCard className="p-6 space-y-4">
               <h3 className="text-base font-bold text-[#18181B] font-display">
-                {partnerTrack === 'organizer' ? 'Organizer Tiers' : 'Vendor Tiers'}
+                {partnerTrack === 'organizer' ? 'Organizer Tiers' : 'Vendor Commission Model'}
               </h3>
-              <div className="space-y-3">
-                {activePlans.map((plan) => {
-                  const isSelected = selectedPlanObj?.key === plan.key;
-                  return (
-                    <button
-                      type="button"
-                      key={plan.key}
-                      onClick={() => setSelectedPlanKey(plan.key)}
-                      className={`w-full text-left p-3.5 rounded-xl border space-y-1.5 text-xs transition-colors cursor-pointer ${
-                        isSelected
-                          ? 'bg-[#ECFDF5] border-[#065F46]'
-                          : 'bg-[#FAF9F6] border-[#E4E4E7] hover:border-[#065F46]'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-bold text-[#18181B]">{plan.name}</span>
-                        <span className="font-mono font-bold text-[#065F46]">
-                          {formatINR(plan.price)}/{plan.billingCycle === 'quarterly' ? 'qtr' : 'mo'}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#71717A] font-mono">
-                        Commission Rate: {plan.commissionPercent}% {isSelected ? '• Selected' : ''}
-                      </p>
-                      <ul className="text-[11px] text-[#71717A] space-y-0.5">
-                        {(plan.features || []).map((f) => (
-                          <li key={f}>• {f}</li>
-                        ))}
-                      </ul>
-                    </button>
-                  );
-                })}
-              </div>
+              {partnerTrack === 'organizer' ? (
+                <div className="space-y-3">
+                  {activePlans.map((plan) => {
+                    const isSelected = selectedPlanObj?.key === plan.key;
+                    return (
+                      <button
+                        type="button"
+                        key={plan.key}
+                        onClick={() => setSelectedPlanKey(plan.key)}
+                        className={`w-full text-left p-3.5 rounded-xl border space-y-1.5 text-xs transition-colors cursor-pointer ${
+                          isSelected
+                            ? 'bg-[#ECFDF5] border-[#065F46]'
+                            : 'bg-[#FAF9F6] border-[#E4E4E7] hover:border-[#065F46]'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="font-bold text-[#18181B]">{plan.name}</span>
+                          <span className="font-mono font-bold text-[#065F46]">
+                            {formatINR(plan.price)}/{plan.billingCycle === 'quarterly' ? 'qtr' : 'mo'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-[#71717A] font-mono">
+                          Commission Rate: {plan.commissionPercent}% {isSelected ? '• Selected' : ''}
+                        </p>
+                        <ul className="text-[11px] text-[#71717A] space-y-0.5">
+                          {(plan.features || []).map((f) => (
+                            <li key={f}>• {f}</li>
+                          ))}
+                        </ul>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="p-4 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7] space-y-2 text-xs">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#18181B]">Subscription Fee</span>
+                    <span className="font-mono font-bold text-[#065F46]">₹0 / forever</span>
+                  </div>
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold text-[#18181B]">Platform Commission</span>
+                    <span className="font-mono font-bold text-[#B45309]">
+                      {plansData?.vendorFacilitationFeePercent ?? 4}% (Admin-configured)
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#71717A] leading-relaxed pt-1">
+                    No monthly or quarterly packages required. Bid freely on Organizer RFPs and accept work orders right after KYC verification.
+                  </p>
+                </div>
+              )}
             </GlassCard>
           </div>
         </div>
@@ -566,7 +673,11 @@ export function PartnerPortalPage() {
         open={partnerOtpOpen}
         onClose={() => setPartnerOtpOpen(false)}
         title="Verify Business Email"
-        subtitle="Confirm your email OTP before completing partner registration & package payment"
+        subtitle={
+          partnerTrack === 'organizer'
+            ? 'Confirm your email OTP before completing organizer registration & package payment'
+            : 'Confirm your email OTP to complete free vendor onboarding'
+        }
         maxWidth="max-w-md"
       >
         <form onSubmit={handleVerifyOtpAndContinue} className="space-y-4">

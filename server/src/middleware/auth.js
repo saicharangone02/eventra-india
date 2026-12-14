@@ -16,8 +16,14 @@ export async function protect(req, res, next) {
     if (!user) {
       return res.status(401).json({ success: false, message: 'User account no longer exists.' });
     }
+    if ((decoded.tv ?? 0) !== (user.tokenVersion ?? 0)) {
+      return res.status(401).json({ success: false, message: 'Your session has been revoked. Please sign in again.' });
+    }
     if (user.status === 'suspended') {
-      return res.status(403).json({ success: false, message: 'Account is suspended. Contact platform admin.' });
+      return res.status(403).json({ success: false, message: 'Account is suspended. Contact your administrator or organiser.' });
+    }
+    if (user.role === 'staff' && user.staffActivated === false) {
+      return res.status(403).json({ success: false, message: 'Please activate your Ground Staff account from your invitation link.' });
     }
 
     req.user = user;
@@ -34,7 +40,12 @@ export async function optionalAuth(req, _res, next) {
     if (token) {
       const decoded = verifyAccessToken(token);
       const user = await User.findById(decoded.sub);
-      if (user && user.status === 'active') {
+      if (
+        user &&
+        user.status === 'active' &&
+        (decoded.tv ?? 0) === (user.tokenVersion ?? 0) &&
+        !(user.role === 'staff' && user.staffActivated === false)
+      ) {
         req.user = user;
       }
     }

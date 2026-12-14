@@ -1,11 +1,12 @@
 import { ApiError } from '../middleware/errorHandler.js';
 
 export function getPlansForRole(config, role) {
-  if (role === 'vendor') return config?.vendorPlans || [];
+  if (role === 'vendor') return [];
   return config?.organizerPlans || [];
 }
 
 export function findPlanForRole(config, role, planKey) {
+  if (role === 'vendor') return null;
   const list = getPlansForRole(config, role);
   if (!list.length) return null;
   if (!planKey) return list[0];
@@ -35,11 +36,29 @@ export function buildPartnerPlanSubdoc(plan, { pricePaid, validDays, status = 'a
 
 export function getEffectivePartnerPrivileges(user, config) {
   const role = user?.role;
-  const fallbackComm =
-    role === 'vendor'
-      ? Number(config?.vendorFacilitationFeePercent ?? 4)
-      : Number(config?.ticketPlatformCommissionPercent ?? 5);
+  const vendorComm = Number(config?.vendorFacilitationFeePercent ?? 4);
 
+  // Vendors operate with zero subscription fees; only Super Admin platform commission applies
+  if (role === 'vendor') {
+    return {
+      planKey: 'commission_only',
+      planName: 'Zero Subscription (Admin Commission)',
+      status: 'active',
+      basePrice: 0,
+      pricePaid: 0,
+      commissionPercent: vendorComm,
+      maxEvents: 9999,
+      maxStaffPerEvent: 50,
+      features: [
+        '₹0 subscription fees',
+        `${vendorComm}% platform commission set by Super Admin`,
+        'Unlimited RFP bids & direct work orders'
+      ],
+      validUntil: null
+    };
+  }
+
+  const fallbackComm = Number(config?.ticketPlatformCommissionPercent ?? 5);
   const list = getPlansForRole(config, role);
   const activePlan = user?.partnerPlan;
   const matched = activePlan?.planKey ? list.find((p) => p.key === activePlan.planKey) : null;
@@ -52,8 +71,8 @@ export function getEffectivePartnerPrivileges(user, config) {
       basePrice: Number(activePlan.basePrice || matched?.price || 0),
       pricePaid: Number(activePlan.pricePaid || matched?.price || 0),
       commissionPercent: Number(matched?.commissionPercent ?? activePlan.commissionPercent ?? fallbackComm),
-      maxEvents: Number(matched?.maxEvents ?? activePlan.maxEvents ?? (role === 'vendor' ? 10 : 3)),
-      maxStaffPerEvent: Number(matched?.maxStaffPerEvent ?? activePlan.maxStaffPerEvent ?? (role === 'vendor' ? 2 : 4)),
+      maxEvents: Number(matched?.maxEvents ?? activePlan.maxEvents ?? 3),
+      maxStaffPerEvent: Number(matched?.maxStaffPerEvent ?? activePlan.maxStaffPerEvent ?? 4),
       features: activePlan.features?.length ? activePlan.features : (matched?.features || []),
       validUntil: activePlan.validUntil || null
     };
@@ -67,14 +86,17 @@ export function getEffectivePartnerPrivileges(user, config) {
     basePrice: 0,
     pricePaid: 0,
     commissionPercent: fallbackComm,
-    maxEvents: Number(starter?.maxEvents ?? (role === 'vendor' ? 10 : 3)),
-    maxStaffPerEvent: Number(starter?.maxStaffPerEvent ?? (role === 'vendor' ? 2 : 4)),
+    maxEvents: Number(starter?.maxEvents ?? 3),
+    maxStaffPerEvent: Number(starter?.maxStaffPerEvent ?? 4),
     features: starter?.features || [],
     validUntil: null
   };
 }
 
 export function calculatePlanUpgradeQuote({ user, targetPlan, config }) {
+  if (user?.role === 'vendor') {
+    throw new ApiError(400, 'Vendors operate with ₹0 subscription fees; only platform commission set by Super Admin applies.');
+  }
   const gstRate = Number(config?.gstRatePercent ?? 18) / 100;
   const targetPrice = Math.max(0, Number(targetPlan?.price) || 0);
   const current = user?.partnerPlan;

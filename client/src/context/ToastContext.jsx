@@ -1,18 +1,40 @@
-import React, { createContext, useContext, useState, useCallback } from 'react';
+import React, { createContext, useContext, useState, useCallback, useRef } from 'react';
 import { CheckCircle2, AlertTriangle, Info, X } from 'lucide-react';
 
 const ToastContext = createContext(null);
 
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([]);
+  const recentFingerprintsRef = useRef(new Map());
 
   const dismiss = useCallback((id) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
   const toast = useCallback((message, type = 'info') => {
-    const id = `${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { id, message, type }]);
+    const normalized = String(message || '').trim();
+    if (!normalized) return;
+
+    const fingerprint = `${type}::${normalized}`;
+    const now = Date.now();
+    const lastSeen = recentFingerprintsRef.current.get(fingerprint);
+    if (lastSeen && now - lastSeen < 1200) {
+      return;
+    }
+    recentFingerprintsRef.current.set(fingerprint, now);
+    setTimeout(() => {
+      if (recentFingerprintsRef.current.get(fingerprint) === now) {
+        recentFingerprintsRef.current.delete(fingerprint);
+      }
+    }, 1200);
+
+    const id = `${now}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => {
+      if (prev.some((t) => t.type === type && t.message === normalized)) {
+        return prev;
+      }
+      return [...prev, { id, message: normalized, type }];
+    });
     setTimeout(() => dismiss(id), 4200);
   }, [dismiss]);
 

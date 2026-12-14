@@ -1,12 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import { Sparkles, Wand2, CheckCircle2, ShieldAlert, TrendingUp, Calendar, Upload } from 'lucide-react';
 import { apiRequest } from '../../services/api.js';
+import { useAuth } from '../../context/AuthContext.jsx';
 import { useToast } from '../../context/ToastContext.jsx';
 import { Modal, NeonButton, StatusBadge } from '../ui/GlassUI.jsx';
 import { formatINR, EVENT_IMAGE_PRESETS, readValidatedUploadFile } from '../../utils/format.js';
 
 export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt = '', initialBlueprint = null }) {
+  const { user } = useAuth();
   const { toast } = useToast();
+  const lockedVenue = user?.assignedVenue?.name ? user.assignedVenue : null;
   const defaultStart = (() => {
     const d = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
     d.setHours(9, 30, 0, 0);
@@ -18,14 +21,24 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
     return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
   })();
 
+  const defaultPublish = (() => {
+    const d = new Date(Date.now() + 2 * 60 * 60 * 1000);
+    d.setMinutes(0, 0, 0);
+    return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+  })();
+
   const [form, setForm] = useState({
-    concept: '2-day Tech & Design Summit in Mumbai for 500 attendees with Student and VIP passes',
+    concept: '',
     category: 'AI & Tech',
-    mode: 'hybrid',
-    audience: 'Engineering Leaders, Designers & Students',
+    mode: 'in-person',
+    audience: '',
     capacity: 500,
     budget: 700000,
-    city: 'Mumbai',
+    venueName: lockedVenue?.name || '',
+    city: lockedVenue?.city || '',
+    status: 'draft',
+    publishedAt: defaultPublish,
+    enableSeats: false,
     startDate: defaultStart,
     endDate: defaultEnd,
     coverImage: EVENT_IMAGE_PRESETS[0].url
@@ -55,6 +68,11 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
     try {
       const data = await apiRequest('/ai/architect', { method: 'POST', body: form });
       setBlueprint(data.blueprint);
+      setForm((prev) => ({
+        ...prev,
+        venueName: (lockedVenue ? lockedVenue.name : null) || data.blueprint?.venue?.name || prev.venueName,
+        city: (lockedVenue ? lockedVenue.city : null) || data.blueprint?.venue?.city || prev.city
+      }));
       toast('Event blueprint generated with tiers, venue & schedule.', 'success');
     } catch (err) {
       toast(err.message, 'error');
@@ -75,50 +93,87 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
       toast('Closing date & time must be after start date & time.', 'error');
       return;
     }
-    if (end.getTime() <= Date.now()) {
+    if (form.status !== 'draft' && end.getTime() <= Date.now()) {
       toast('Closing date & time must be in the future.', 'error');
       return;
     }
+    let publishedIso = null;
+    if (form.status === 'scheduled') {
+      if (!form.publishedAt) {
+        toast('Please set a future scheduled publishing date & time.', 'error');
+        return;
+      }
+      const pubDate = new Date(form.publishedAt);
+      if (Number.isNaN(pubDate.getTime()) || pubDate.getTime() <= Date.now()) {
+        toast('Scheduled publishing date & time must be strictly in the future.', 'error');
+        return;
+      }
+      if (pubDate.getTime() >= end.getTime()) {
+        toast('Scheduled publishing date & time must be before closing time.', 'error');
+        return;
+      }
+      publishedIso = pubDate.toISOString();
+    }
     setPublishing(true);
     try {
+      const city = (lockedVenue ? lockedVenue.city : form.city || blueprint.venue?.city || '').trim();
+      const venueName = (lockedVenue ? lockedVenue.name : form.venueName || blueprint.venue?.name || 'Custom Venue').trim();
 
-      const city = blueprint.venue?.city || form.city;
-      const venueName = blueprint.venue?.name || (form.mode === 'virtual' ? 'Eventra Virtual Auditorium' : `${city} Convention Centre`);
+      const payload = {
+        title: blueprint.title,
+        tagline: blueprint.tagline,
+        description: blueprint.description,
+        category: blueprint.category || form.category,
+        mode: 'in-person',
+        coverImage: form.coverImage,
+        status: form.status,
+        ...(publishedIso ? { publishedAt: publishedIso } : {}),
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+        venue: {
+          name: venueName,
+          city,
+          country: 'India',
+          address: (lockedVenue?.address || blueprint.venue?.address || city)
+        },
+        tags: blueprint.tags || [],
+        promoCodes: blueprint.promoCode ? [blueprint.promoCode] : [],
+        ticketTiers: blueprint.ticketTiers,
+        agenda: blueprint.agenda,
+        aiMetadata: {
+          generatedByAI: true,
+          demandScore: 89,
+          recommendedPriceMultiplier: 1.0,
+          sentimentScore: 94,
+          riskChecklist: blueprint.riskChecklist || [],
+          highlights: blueprint.highlights || []
+        }
+      };
+
+      if (form.mode !== 'virtual' && form.enableSeats && Array.isArray(blueprint.ticketTiers) && blueprint.ticketTiers.length) {
+        const colors = ['amber', 'cyan', 'violet', 'emerald'];
+        payload.seatMap = {
+          enabled: true,
+          stageLabel: venueName.toUpperCase() || 'STAGE',
+          layoutType: 'custom',
+          sections: blueprint.ticketTiers.map((t, idx) => ({
+            name: t.name,
+            tierName: t.name,
+            color: colors[idx % colors.length],
+            price: Number(t.price) || 0,
+            rowLabels: [String.fromCharCode(65 + idx * 2), String.fromCharCode(66 + idx * 2)],
+            seatsPerRow: Math.max(4, Math.min(20, Math.ceil((Number(t.capacity) || 20) / 2)))
+          })),
+          bookedSeats: []
+        };
+      }
 
       const res = await apiRequest('/events', {
         method: 'POST',
-        body: {
-          title: blueprint.title,
-          tagline: blueprint.tagline,
-          description: blueprint.description,
-          category: blueprint.category || form.category,
-          mode: form.mode,
-          coverImage: form.coverImage,
-          status: 'published',
-          startDate: start.toISOString(),
-          endDate: end.toISOString(),
-          venue: {
-            name: venueName,
-            city: form.mode === 'virtual' ? 'Pan-India (Online)' : city,
-            country: 'India',
-            address: blueprint.venue?.address || `${city}, India`,
-            streamUrl: form.mode !== 'in-person' ? 'https://stream.eventra.in/live' : ''
-          },
-          tags: blueprint.tags || [],
-          promoCodes: blueprint.promoCode ? [blueprint.promoCode] : [],
-          ticketTiers: blueprint.ticketTiers,
-          agenda: blueprint.agenda,
-          aiMetadata: {
-            generatedByAI: true,
-            demandScore: 89,
-            recommendedPriceMultiplier: 1.0,
-            sentimentScore: 94,
-            riskChecklist: blueprint.riskChecklist || [],
-            highlights: blueprint.highlights || []
-          }
-        }
+        body: payload
       });
-      toast(`Published "${res.event.title}"`, 'success');
+      const verb = form.status === 'draft' ? 'Saved draft' : form.status === 'scheduled' ? 'Scheduled' : 'Published';
+      toast(`${verb} "${res.event.title}"`, 'success');
       onEventCreated?.(res.event);
       onClose();
     } catch (err) {
@@ -151,34 +206,64 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
         </div>
         <div>
           <label className="text-xs font-semibold text-[#18181B] uppercase tracking-wider block mb-1.5">Category</label>
-          <select
-            value={form.category}
-            onChange={(e) => setForm({ ...form, category: e.target.value })}
-            className="glass-input w-full rounded-xl px-4 py-2.5 text-sm"
-          >
-            {['AI & Tech', 'Business & Leadership', 'Design & Creative', 'Music & Culture', 'Health & Science', 'Startup & VC'].map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
+          {(() => {
+            const PRESETS = ['AI & Tech', 'Business & Leadership', 'Design & Creative', 'Music & Culture', 'Health & Science', 'Startup & VC'];
+            const isCustomCat = !PRESETS.includes(form.category);
+            return (
+              <div className="space-y-1.5">
+                <select
+                  value={isCustomCat ? '__custom__' : form.category}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setForm({ ...form, category: val === '__custom__' ? '' : val });
+                  }}
+                  className="glass-input w-full rounded-xl px-4 py-2.5 text-sm"
+                >
+                  {PRESETS.map((c) => (
+                    <option key={c} value={c}>{c}</option>
+                  ))}
+                  <option value="__custom__">+ Custom Category...</option>
+                </select>
+                {isCustomCat && (
+                  <input
+                    required
+                    maxLength={80}
+                    value={form.category}
+                    onChange={(e) => setForm({ ...form, category: e.target.value })}
+                    placeholder="Type custom category (e.g. Culinary Festival)"
+                    className="glass-input w-full rounded-xl px-4 py-2 text-sm"
+                  />
+                )}
+              </div>
+            );
+          })()}
         </div>
         <div>
           <label className="text-xs font-semibold text-[#18181B] uppercase tracking-wider block mb-1.5">Format</label>
-          <select
-            value={form.mode}
-            onChange={(e) => setForm({ ...form, mode: e.target.value })}
-            className="glass-input w-full rounded-xl px-4 py-2.5 text-sm"
-          >
-            <option value="hybrid">Hybrid (Venue + Broadcast)</option>
-            <option value="in-person">In-Person Venue</option>
-            <option value="virtual">Virtual Online</option>
-          </select>
+          <div className="px-4 py-2.5 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-sm font-semibold text-[#065F46]">
+            In-Person Venue Event
+          </div>
+        </div>
+        <div>
+          <label className="text-xs font-semibold text-[#18181B] uppercase tracking-wider block mb-1.5">
+            Venue Name {lockedVenue ? '(Authorised Org Venue)' : ''}
+          </label>
+          <input
+            value={lockedVenue ? lockedVenue.name : form.venueName}
+            readOnly={Boolean(lockedVenue)}
+            onChange={(e) => setForm({ ...form, venueName: e.target.value })}
+            placeholder="Enter custom venue name"
+            className={`glass-input w-full rounded-xl px-4 py-2.5 text-sm ${lockedVenue ? 'opacity-80 bg-[#FAF9F6] cursor-not-allowed' : ''}`}
+          />
         </div>
         <div>
           <label className="text-xs font-semibold text-[#18181B] uppercase tracking-wider block mb-1.5">City</label>
           <input
-            value={form.city}
+            value={lockedVenue ? lockedVenue.city : form.city}
+            readOnly={Boolean(lockedVenue)}
             onChange={(e) => setForm({ ...form, city: e.target.value })}
-            className="glass-input w-full rounded-xl px-4 py-2.5 text-sm"
+            placeholder="Enter city"
+            className={`glass-input w-full rounded-xl px-4 py-2.5 text-sm ${lockedVenue ? 'opacity-80 bg-[#FAF9F6] cursor-not-allowed' : ''}`}
           />
         </div>
         <div>
@@ -259,6 +344,43 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
             />
           </div>
         </div>
+        <div className="md:col-span-2 grid grid-cols-1 sm:grid-cols-3 gap-3 p-3.5 rounded-xl bg-[#FAF9F6] border border-[#E4E4E7]">
+          <div>
+            <label className="text-xs font-semibold text-[#18181B] block mb-1">Publishing Status</label>
+            <select
+              value={form.status}
+              onChange={(e) => setForm({ ...form, status: e.target.value })}
+              className="glass-input w-full rounded-xl px-3 py-2 text-xs font-semibold"
+            >
+              <option value="draft">Draft (Editable)</option>
+              <option value="scheduled">Scheduled Publish (Editable until live)</option>
+              <option value="published">Publish Now (Read-Only)</option>
+            </select>
+          </div>
+          {form.status === 'scheduled' && (
+            <div>
+              <label className="text-xs font-semibold text-[#18181B] block mb-1">Publish Date &amp; Time *</label>
+              <input
+                type="datetime-local"
+                required
+                value={form.publishedAt}
+                onChange={(e) => setForm({ ...form, publishedAt: e.target.value })}
+                className="glass-input w-full rounded-xl px-3 py-2 text-xs font-mono"
+              />
+            </div>
+          )}
+          {form.mode !== 'virtual' && (
+            <label className="flex items-center gap-2 text-xs text-[#18181B] cursor-pointer sm:pt-5">
+              <input
+                type="checkbox"
+                checked={form.enableSeats}
+                onChange={(e) => setForm({ ...form, enableSeats: e.target.checked })}
+                className="w-4 h-4 accent-[#065F46]"
+              />
+              Generate customizable seat sections (can edit before publishing)
+            </label>
+          )}
+        </div>
         <div className="md:col-span-2 flex justify-end">
           <NeonButton type="submit" variant="cyan" disabled={generating}>
             <Wand2 className="w-4 h-4" />
@@ -337,7 +459,13 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
             <NeonButton variant="glass" onClick={onClose}>Cancel</NeonButton>
             <NeonButton variant="emerald" onClick={handlePublishBlueprint} disabled={publishing}>
               <Sparkles className="w-4 h-4" />
-              {publishing ? 'Publishing...' : 'Publish Event'}
+              {publishing
+                ? 'Saving...'
+                : form.status === 'draft'
+                ? 'Save Draft Event'
+                : form.status === 'scheduled'
+                ? 'Schedule Event'
+                : 'Publish Event'}
             </NeonButton>
           </div>
         </div>

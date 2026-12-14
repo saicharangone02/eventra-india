@@ -7,10 +7,46 @@ export function formatMoney(inrAmount = 0) {
   return formatINR(Math.round(Number(inrAmount) || 0));
 }
 
+export const PUBLISHED_EDIT_LOCK_MESSAGE = 'This event has already been published and can no longer be edited.';
+export const BOOKING_CUTOFF_HOURS = 6;
+export const BOOKING_CUTOFF_MS = BOOKING_CUTOFF_HOURS * 60 * 60 * 1000;
+
+export function hasEventBeenPublished(event, nowMs = Date.now()) {
+  if (!event) return false;
+  const status = String(event.status || 'published');
+  if (['published', 'cutoff', 'live', 'completed', 'settled'].includes(status)) {
+    return true;
+  }
+  if (status === 'scheduled' && event.publishedAt) {
+    const pubMs = new Date(event.publishedAt).getTime();
+    return Number.isFinite(pubMs) && pubMs <= nowMs;
+  }
+  return false;
+}
+
+export function getPublishStatus(event, nowMs = Date.now()) {
+  if (!event) return 'draft';
+  if (hasEventBeenPublished(event, nowMs)) return 'published';
+  const status = String(event.status || 'draft');
+  if (status === 'scheduled') return 'scheduled';
+  if (status === 'cancelled') return 'cancelled';
+  return 'draft';
+}
+
+export function toDateTimeLocalValue(dateLike) {
+  if (!dateLike) return '';
+  const d = new Date(dateLike);
+  if (Number.isNaN(d.getTime())) return '';
+  return new Date(d.getTime() - d.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+
 export function getEventLifecycle(event, nowMs = Date.now()) {
   if (!event) {
     return {
       phase: 'unknown',
+      publishStatus: 'draft',
+      isPublishedLocked: false,
+      canEdit: false,
       canRegister: false,
       isLive: false,
       isUpcoming: false,
@@ -22,10 +58,16 @@ export function getEventLifecycle(event, nowMs = Date.now()) {
   const status = String(event.status || 'published');
   const startMs = event.startDate ? new Date(event.startDate).getTime() : null;
   const endMs = event.endDate ? new Date(event.endDate).getTime() : null;
+  const pubMs = event.publishedAt ? new Date(event.publishedAt).getTime() : null;
+  const publishStatus = getPublishStatus(event, nowMs);
+  const isPublishedLocked = publishStatus === 'published';
 
   if (status === 'cancelled') {
     return {
       phase: 'cancelled',
+      publishStatus: 'cancelled',
+      isPublishedLocked: true,
+      canEdit: false,
       canRegister: false,
       isLive: false,
       isUpcoming: false,
@@ -37,17 +79,39 @@ export function getEventLifecycle(event, nowMs = Date.now()) {
   if (status === 'draft') {
     return {
       phase: 'draft',
+      publishStatus: 'draft',
+      isPublishedLocked: false,
+      canEdit: true,
       canRegister: false,
       isLive: false,
       isUpcoming: false,
       hasEnded: false,
-      registrationClosedReason: 'This event is not published for registration yet.'
+      registrationClosedReason: 'This event is a draft and not published yet.'
+    };
+  }
+
+  if (status === 'scheduled' && !isPublishedLocked) {
+    return {
+      phase: 'scheduled',
+      publishStatus: 'scheduled',
+      isPublishedLocked: false,
+      canEdit: true,
+      canRegister: false,
+      isLive: false,
+      isUpcoming: false,
+      hasEnded: false,
+      registrationClosedReason: pubMs && Number.isFinite(pubMs)
+        ? `Scheduled to publish on ${new Date(pubMs).toLocaleString('en-IN')}.`
+        : 'This event is scheduled and not published yet.'
     };
   }
 
   if (status === 'completed' || (endMs !== null && Number.isFinite(endMs) && nowMs >= endMs)) {
     return {
       phase: 'ended',
+      publishStatus: 'published',
+      isPublishedLocked: true,
+      canEdit: false,
       canRegister: false,
       isLive: false,
       isUpcoming: false,
@@ -62,29 +126,111 @@ export function getEventLifecycle(event, nowMs = Date.now()) {
     nowMs >= startMs &&
     (endMs === null || !Number.isFinite(endMs) || nowMs < endMs);
 
+  const bookingClosesAt =
+    startMs !== null && Number.isFinite(startMs)
+      ? new Date(startMs - BOOKING_CUTOFF_MS).toISOString()
+      : null;
+
   if (withinLiveWindow) {
     return {
       phase: 'live',
+      publishStatus: 'published',
+      isPublishedLocked: true,
+      canEdit: false,
       canRegister: false,
       isLive: true,
       isUpcoming: false,
       hasEnded: false,
+      bookingClosesAt,
       registrationClosedReason: 'Registrations are closed because this event has already started and is currently live.'
+    };
+  }
+
+  const withinCutoffWindow =
+    startMs !== null &&
+    Number.isFinite(startMs) &&
+    nowMs >= startMs - BOOKING_CUTOFF_MS &&
+    nowMs < startMs;
+
+  if (withinCutoffWindow) {
+    return {
+      phase: 'cutoff',
+      publishStatus: 'published',
+      isPublishedLocked: true,
+      canEdit: false,
+      canRegister: false,
+      isLive: false,
+      isUpcoming: true,
+      hasEnded: false,
+      bookingClosesAt,
+      registrationClosedReason: `Ticket bookings closed ${BOOKING_CUTOFF_HOURS} hours before the scheduled event start time.`
     };
   }
 
   return {
     phase: 'upcoming',
+    publishStatus: 'published',
+    isPublishedLocked: true,
+    canEdit: false,
     canRegister: true,
     isLive: false,
     isUpcoming: true,
     hasEnded: false,
+    bookingClosesAt,
     registrationClosedReason: ''
   };
 }
 
 export function isEventLiveNow(event, nowMs = Date.now()) {
   return getEventLifecycle(event, nowMs).isLive;
+}
+
+export function getProposalWindowStatus(rfp, nowMs = Date.now()) {
+  const opensMs = rfp?.proposalOpensAt ? new Date(rfp.proposalOpensAt).getTime() : null;
+  const closeMs = rfp?.proposalDeadline ? new Date(rfp.proposalDeadline).getTime() : null;
+  const ev = rfp?.event;
+  const evEndMs = ev?.endDate ? new Date(ev.endDate).getTime() : null;
+
+  if (ev && (ev.status === 'completed' || ev.status === 'cancelled' || (evEndMs !== null && Number.isFinite(evEndMs) && nowMs >= evEndMs))) {
+    return {
+      state: 'event_ended',
+      isOpen: false,
+      badgeColor: 'rose',
+      badgeLabel: 'Event Ended',
+      message: 'This event has already ended.'
+    };
+  }
+
+  if (opensMs !== null && Number.isFinite(opensMs) && nowMs < opensMs) {
+    return {
+      state: 'upcoming',
+      isOpen: false,
+      badgeColor: 'amber',
+      badgeLabel: `Opens ${new Date(opensMs).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}`,
+      message: `Proposal window is not open yet. Dedicated window opens on ${new Date(opensMs).toLocaleString('en-IN')}.`
+    };
+  }
+
+  if (closeMs !== null && Number.isFinite(closeMs) && nowMs > closeMs) {
+    return {
+      state: 'closed',
+      isOpen: false,
+      badgeColor: 'rose',
+      badgeLabel: 'Proposal Window Closed',
+      message: `Dedicated proposal window closed on ${new Date(closeMs).toLocaleString('en-IN')}. Proposals can no longer be sent or accepted.`
+    };
+  }
+
+  return {
+    state: 'open',
+    isOpen: true,
+    badgeColor: 'emerald',
+    badgeLabel:
+      closeMs !== null && Number.isFinite(closeMs)
+        ? `Open Until ${new Date(closeMs).toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short' })}`
+        : 'Proposal Window Open',
+    message: ''
+  };
 }
 
 export const MAX_UPLOAD_BYTES = 1024 * 1024; // 1 MB
@@ -129,5 +275,5 @@ export const EVENT_IMAGE_PRESETS = [
   { label: 'Bengaluru Design Exhibition', url: '/images/events/design-week-bengaluru.jpg' },
   { label: 'New Delhi Convention Hall', url: '/images/events/founders-conclave-delhi.jpg' },
   { label: 'Hyderabad Cinema Premiere', url: '/images/events/cinema-premiere-hyderabad.jpg' },
-  { label: 'Virtual Symposium Studio', url: '/images/events/medtech-symposium.jpg' }
+  { label: 'Hyderabad Convention Symposium', url: '/images/events/medtech-symposium.jpg' }
 ];

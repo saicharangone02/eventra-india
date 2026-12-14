@@ -41,9 +41,10 @@ const ticketSchema = new mongoose.Schema(
     discountAmount: { type: Number, default: 0 },
     totalPaid: { type: Number, required: true, min: 0 },
     promoCode: { type: String, default: '' },
+    bookedByStaff: { type: mongoose.Schema.Types.ObjectId, ref: 'User', index: true },
     ticketCode: { type: String, required: true, unique: true, index: true },
     qrPayload: { type: String, required: true },
-    status: { type: String, enum: ['confirmed', 'checked_in', 'cancelled'], default: 'confirmed' },
+    status: { type: String, enum: ['pending_payment', 'confirmed', 'checked_in', 'cancelled'], default: 'confirmed' },
     cancelledAt: { type: Date },
     cancellationReason: { type: String, default: '' },
     refundStatus: {
