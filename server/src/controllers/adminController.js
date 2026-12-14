@@ -16,6 +16,7 @@ import { closeEndedEventPolls } from './interactionController.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
 import { createSafeSearchRegex, ensureMinLengthPassword } from '../utils/security.js';
 import { buildPartnerPlanSubdoc, findPlanForRole } from '../utils/partnerPlans.js';
+import { ensureVendorPaymentProfile, recordVendorTaskSettlementInLedger } from '../services/vendorFinanceService.js';
 
 export const getPlatformOverview = asyncHandler(async (_req, res) => {
   const [usersCount, eventsCount, pendingEventsCount, pendingKycCount, openInquiriesCount, tickets, vendorTasks, auditLogs, usersByRole, config] =
@@ -250,6 +251,16 @@ export const updateUserRoleOrStatus = asyncHandler(async (req, res) => {
 
   await target.save();
 
+  if (decision === 'approved' && target.role === ROLES.VENDOR) {
+    const profile = await ensureVendorPaymentProfile(target._id);
+    if (target.bankDetails?.ifscCode && (target.bankDetails?.accountNumberMasked || target.bankDetails?.upiId)) {
+      profile.bankVerificationStatus = 'verified';
+      profile.bankVerifiedAt = new Date();
+      profile.bankVerifiedBy = req.user._id;
+      await profile.save();
+    }
+  }
+
   if (changes.length) {
     await AuditLog.create({
       actor: req.user._id,
@@ -309,6 +320,16 @@ export const verifyUserKyc = asyncHandler(async (req, res) => {
   }
   await target.save();
 
+  if (decision === 'approved' && target.role === ROLES.VENDOR) {
+    const profile = await ensureVendorPaymentProfile(target._id);
+    if (target.bankDetails?.ifscCode && (target.bankDetails?.accountNumberMasked || target.bankDetails?.upiId)) {
+      profile.bankVerificationStatus = 'verified';
+      profile.bankVerifiedAt = new Date();
+      profile.bankVerifiedBy = req.user._id;
+      await profile.save();
+    }
+  }
+
   sendKycDecisionEmail({
     to: target.email,
     name: target.name,
@@ -366,6 +387,16 @@ export const requestUserKycUpdate = asyncHandler(async (req, res) => {
     submittedAt: undefined
   };
   await target.save();
+
+  if (decision === 'approved' && target.role === ROLES.VENDOR) {
+    const profile = await ensureVendorPaymentProfile(target._id);
+    if (target.bankDetails?.ifscCode && (target.bankDetails?.accountNumberMasked || target.bankDetails?.upiId)) {
+      profile.bankVerificationStatus = 'verified';
+      profile.bankVerifiedAt = new Date();
+      profile.bankVerifiedBy = req.user._id;
+      await profile.save();
+    }
+  }
 
   await Notification.create({
     user: target._id,
@@ -606,6 +637,16 @@ export const adminAssignPartnerPlan = asyncHandler(async (req, res) => {
   });
   await target.save();
 
+  if (decision === 'approved' && target.role === ROLES.VENDOR) {
+    const profile = await ensureVendorPaymentProfile(target._id);
+    if (target.bankDetails?.ifscCode && (target.bankDetails?.accountNumberMasked || target.bankDetails?.upiId)) {
+      profile.bankVerificationStatus = 'verified';
+      profile.bankVerifiedAt = new Date();
+      profile.bankVerifiedBy = req.user._id;
+      await profile.save();
+    }
+  }
+
   await Notification.create({
     user: target._id,
     title: 'Subscription Package Updated by Super Admin',
@@ -683,6 +724,15 @@ export const adminReleaseVendorPayout = asyncHandler(async (req, res) => {
     targetId: ref,
     details: `Super Admin released ₹${netReleased} to ${task.companyName} (${task.deliverableTitle})`
   });
+
+  await recordVendorTaskSettlementInLedger({
+    task,
+    payerUser: req.user,
+    utrReference: ref,
+    paymentMethod: 'bank_transfer',
+    grossInr: task.contractType === 'rfp_escrow' ? (task.escrowAmount || task.sponsorshipValue) : (task.netPayableAmount || task.sponsorshipValue),
+    sourceLabel: 'Super Admin Treasury Vendor Release'
+  }).catch(() => {});
 
   res.json({ success: true, task, utrReference: ref, releasedAmount: netReleased });
 });

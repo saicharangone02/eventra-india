@@ -563,6 +563,10 @@ export const partnerRegister = asyncHandler(async (req, res) => {
   await user.save();
   await RegistrationOtp.deleteOne({ email: cleanEmail }).catch(() => {});
   await syncKycDocumentRecords(user);
+  if (role === ROLES.VENDOR) {
+    const { ensureVendorPaymentProfile } = await import('../services/vendorFinanceService.js');
+    await ensureVendorPaymentProfile(user._id).catch(() => {});
+  }
 
   const requiresPlanPayment = initialPartnerPlan?.status === 'pending_payment';
 

@@ -16,6 +16,7 @@ import {
   assertProposalWindowOpen,
   validateAndResolveProposalWindow
 } from '../utils/proposalWindow.js';
+import { recordVendorTaskSettlementInLedger } from '../services/vendorFinanceService.js';
 
 function formatINRSimple(n) {
   return `₹${(Number(n) || 0).toLocaleString('en-IN')}`;
@@ -329,6 +330,21 @@ export const createRfp = asyncHandler(async (req, res) => {
   const event = await Event.findById(eventId).populate('organizer', 'organization organizerId');
   assertOrganizerOwnsEvent(req.user, event, 'post vendor RFPs');
 
+  const cleanTitle = deliverableTitle.trim();
+  const cleanCategory = String(shopCategory || '').trim() || 'Custom Tender';
+  const existingDuplicateRfp = await VendorTask.findOne({
+    event: event._id,
+    contractType: 'rfp_escrow',
+    shopCategory: { $regex: new RegExp(`^${cleanCategory.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') },
+    deliverableTitle: { $regex: new RegExp(`^${cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
+  });
+  if (existingDuplicateRfp) {
+    throw new ApiError(
+      409,
+      `Tender "${existingDuplicateRfp.deliverableTitle}" (${existingDuplicateRfp.boothCode}) is already posted for this event.`
+    );
+  }
+
   const resolvedWindow = validateAndResolveProposalWindow(
     { proposalOpensAt, proposalDeadline, event },
     ApiError
@@ -336,7 +352,7 @@ export const createRfp = asyncHandler(async (req, res) => {
 
   const budget = Math.max(1000, Number(budgetEstimate) || 150000);
   const { clauses } = await generateSowContractClauses({
-    title: deliverableTitle,
+    title: cleanTitle,
     scope: deliverableNotes,
     companyName: 'Selected Vendor',
     amount: budget,
@@ -351,10 +367,10 @@ export const createRfp = asyncHandler(async (req, res) => {
     companyName: 'Open RFP — Accepting Vendor Bids',
     contractType: 'rfp_escrow',
     rfpStatus: 'open_rfp',
-    shopCategory,
+    shopCategory: cleanCategory,
     packageTier: 'av_production',
     boothCode: `RFP-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
-    deliverableTitle: deliverableTitle.trim(),
+    deliverableTitle: cleanTitle,
     deliverableNotes,
     dueDate,
     proposalOpensAt: resolvedWindow.proposalOpensAt,
@@ -372,7 +388,7 @@ export const createRfp = asyncHandler(async (req, res) => {
         sender: req.user._id,
         senderName: req.user.organization || req.user.name,
         senderRole: req.user.role,
-        text: `Published Vendor RFP "${deliverableTitle.trim()}" (Budget ${formatINRSimple(budget)}). Dedicated proposal window: ${windowSummary}. Vendors can submit and Organiser can accept proposals strictly inside this window.`
+        text: `Published Vendor RFP "${cleanTitle}" (Budget ${formatINRSimple(budget)}). Dedicated proposal window: ${windowSummary}. Vendors can submit and Organiser can accept proposals strictly inside this window.`
       }
     ]
   });
@@ -434,6 +450,11 @@ export const bidOnRfp = asyncHandler(async (req, res) => {
   }
   assertProposalWindowOpen(rfp, 'submit proposals', ApiError);
 
+  const alreadySubmitted = (rfp.proposals || []).some((p) => String(p.vendor) === String(req.user._id));
+  if (alreadySubmitted) {
+    throw new ApiError(409, 'You have already uploaded a proposal for this RFP. Multiple proposals are not allowed.');
+  }
+
   const quote = Math.max(1000, Number(bidAmount) || rfp.sponsorshipValue);
   const days = Math.max(1, Math.min(180, Number(proposedDays) || 7));
   const company = req.user.organization || req.user.name;
@@ -447,7 +468,6 @@ export const bidOnRfp = asyncHandler(async (req, res) => {
         eventTitle: rfp.event?.title
       });
 
-  const existingIdx = (rfp.proposals || []).findIndex((p) => String(p.vendor) === String(req.user._id));
   const proposalDoc = {
     vendor: req.user._id,
     companyName: company,
@@ -458,40 +478,52 @@ export const bidOnRfp = asyncHandler(async (req, res) => {
     submittedAt: new Date()
   };
 
-  if (existingIdx >= 0) {
-    rfp.proposals[existingIdx] = { ...rfp.proposals[existingIdx].toObject(), ...proposalDoc };
-  } else {
-    rfp.proposals.push(proposalDoc);
+  const setPatch = { rfpStatus: 'bid_submitted' };
+  if (!rfp.vendor) {
+    setPatch.vendor = req.user._id;
+    setPatch.companyName = company;
+    setPatch.sponsorshipValue = quote;
+    setPatch.escrowAmount = quote;
+    setPatch.netPayableAmount = quote;
+    setPatch.deliverableNotes = proposalNotes || rfp.deliverableNotes;
+    setPatch.sowClauses = clauses;
   }
 
-  // Keep active candidate populated until Organizer selects another competing quote
-  if (!rfp.vendor || String(rfp.vendor) === String(req.user._id)) {
-    rfp.vendor = req.user._id;
-    rfp.companyName = company;
-    rfp.sponsorshipValue = quote;
-    rfp.escrowAmount = quote;
-    rfp.netPayableAmount = quote;
-    rfp.deliverableNotes = proposalNotes || rfp.deliverableNotes;
-    rfp.sowClauses = clauses;
+  const updatedRfp = await VendorTask.findOneAndUpdate(
+    {
+      _id: rfp._id,
+      contractType: 'rfp_escrow',
+      rfpStatus: { $in: ['open_rfp', 'bid_submitted'] },
+      'proposals.vendor': { $ne: req.user._id }
+    },
+    {
+      $set: setPatch,
+      $push: {
+        proposals: proposalDoc,
+        messages: {
+          sender: req.user._id,
+          senderName: company,
+          senderRole: req.user.role,
+          text: `Submitted proposal for ${formatINRSimple(quote)} (${days}-day delivery SLA). ${proposalNotes ? `Notes: ${proposalNotes}` : ''}`
+        }
+      }
+    },
+    { new: true }
+  );
+
+  if (!updatedRfp) {
+    throw new ApiError(409, 'You have already uploaded a proposal for this RFP. Multiple proposals are not allowed.');
   }
-  rfp.rfpStatus = 'bid_submitted';
-  rfp.messages.push({
-    sender: req.user._id,
-    senderName: company,
-    senderRole: req.user.role,
-    text: `Submitted proposal for ${formatINRSimple(quote)} (${days}-day delivery SLA). ${proposalNotes ? `Notes: ${proposalNotes}` : ''}`
-  });
-  await rfp.save();
 
   await Notification.create({
-    user: rfp.organizer,
+    user: updatedRfp.organizer,
     title: 'New Vendor Proposal Submitted',
-    message: `${company} quoted ${formatINRSimple(quote)} (${days}d SLA) on "${rfp.deliverableTitle}".`,
+    message: `${company} quoted ${formatINRSimple(quote)} (${days}d SLA) on "${updatedRfp.deliverableTitle}".`,
     type: 'vendor',
     link: '/dashboard'
   });
 
-  res.json({ success: true, rfp });
+  res.json({ success: true, rfp: updatedRfp });
 });
 
 export const awardRfpProposal = asyncHandler(async (req, res) => {
@@ -694,6 +726,15 @@ export const releaseRfpEscrow = asyncHandler(async (req, res) => {
     targetId: ref,
     details: `Released ${formatINRSimple(netReleased)} (cut ${formatINRSimple(rfp.platformCutAmount)}) to ${rfp.companyName} for ${rfp.deliverableTitle}`
   });
+
+  await recordVendorTaskSettlementInLedger({
+    task: rfp,
+    payerUser: req.user,
+    utrReference: ref,
+    paymentMethod: 'razorpay',
+    grossInr: rfp.escrowAmount || rfp.sponsorshipValue,
+    sourceLabel: 'RFP Escrow Released'
+  }).catch(() => {});
 
   res.json({ success: true, rfp, utrReference: ref, clearedAmount: netReleased });
 });

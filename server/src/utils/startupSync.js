@@ -2,8 +2,13 @@ import { Event } from '../models/Event.js';
 import { User } from '../models/User.js';
 import { StaffAssignment } from '../models/StaffAssignment.js';
 import { VendorTask } from '../models/VendorTask.js';
-import { PlatformConfig } from '../models/PlatformConfig.js';
+import { PlatformConfig, getSingletonConfig } from '../models/PlatformConfig.js';
+import { CommissionRule } from '../models/CommissionRule.js';
+import { Ticket } from '../models/Ticket.js';
+import { Payment } from '../models/Payment.js';
+import { Poll } from '../models/Poll.js';
 import { ROLES } from '../constants/roles.js';
+import { ensureVendorPaymentProfile, recordVendorTaskSettlementInLedger } from '../services/vendorFinanceService.js';
 
 /**
  * Idempotently upgrades legacy DB records to strictly in-person mode
@@ -201,4 +206,63 @@ export async function syncPlatformIsolationAndInPersonData() {
     PlatformConfig.updateMany({}, { $set: { vendorPlans: [] } }),
     User.updateMany({ role: ROLES.VENDOR, partnerPlan: { $exists: true } }, { $unset: { partnerPlan: '' } })
   ]);
+
+  // 6. Initialize default CommissionRule, VendorPaymentProfiles (₹0 registration fee), and backfill settled vendor contracts into Ledger
+  const cfg = await getSingletonConfig();
+  const hasDefaultRule = await CommissionRule.findOne({ scope: 'platform_default', isActive: true });
+  if (!hasDefaultRule) {
+    await CommissionRule.create({
+      scope: 'platform_default',
+      commissionType: cfg.vendorCommissionType || 'percentage',
+      percentageRate: cfg.vendorFacilitationFeePercent ?? 4,
+      percentageBps: Math.round((cfg.vendorFacilitationFeePercent ?? 4) * 100),
+      fixedAmountPaise: cfg.vendorFixedCommissionPaise || 0,
+      isActive: true,
+      notes: 'Default platform-wide vendor commission policy'
+    }).catch(() => {});
+  }
+
+  const allVendors = await User.find({ role: ROLES.VENDOR }).select('_id');
+  for (const v of allVendors) {
+    await ensureVendorPaymentProfile(v._id).catch(() => {});
+  }
+
+  const settledTasks = await VendorTask.find({
+    vendor: { $ne: null },
+    event: { $ne: null },
+    $or: [{ paymentStatus: 'settled' }, { rfpStatus: 'released' }]
+  }).populate('organizer', 'name email organization');
+  for (const task of settledTasks) {
+    await recordVendorTaskSettlementInLedger({
+      task,
+      utrReference: task.settlementReference || '',
+      paymentMethod: 'bank_transfer',
+      grossInr: task.contractType === 'rfp_escrow' ? (task.escrowAmount || task.sponsorshipValue) : (task.netPayableAmount || task.sponsorshipValue),
+      sourceLabel: 'Historical Settled Vendor Contract'
+    }).catch(() => {});
+  }
+
+  // 7. Drop legacy 1-RFP-per-event index if present so organizers can post multiple distinct category tenders cleanly
+  await VendorTask.collection.dropIndex('event_1_contractType_1').catch(() => {});
+
+  // 8. Safely remove exact zero-activity duplicate events created by prior double-clicks
+  const candidateEvents = await Event.find({ status: { $ne: 'cancelled' } }).sort({ createdAt: 1 }).lean();
+  const seenKeys = new Map();
+  for (const ev of candidateEvents) {
+    const key = `${String(ev.organizer)}|${String(ev.title || '').trim().toLowerCase()}|${new Date(ev.startDate).getTime()}|${new Date(ev.endDate).getTime()}`;
+    if (!seenKeys.has(key)) {
+      seenKeys.set(key, ev);
+      continue;
+    }
+    const [ticketsCnt, paymentsCnt, vTasksCnt, staffCnt, pollsCnt] = await Promise.all([
+      Ticket.countDocuments({ event: ev._id }),
+      Payment.countDocuments({ event: ev._id }),
+      VendorTask.countDocuments({ event: ev._id }),
+      StaffAssignment.countDocuments({ event: ev._id }),
+      Poll.countDocuments({ event: ev._id })
+    ]);
+    if (ticketsCnt + paymentsCnt + vTasksCnt + staffCnt + pollsCnt === 0) {
+      await Event.deleteOne({ _id: ev._id }).catch(() => {});
+    }
+  }
 }

@@ -11,6 +11,13 @@ import { Poll } from '../models/Poll.js';
 import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { PlatformConfig } from '../models/PlatformConfig.js';
+import { CommissionRule } from '../models/CommissionRule.js';
+import { VendorPaymentProfile } from '../models/VendorPaymentProfile.js';
+import { VendorTransaction } from '../models/VendorTransaction.js';
+import { LedgerEntry } from '../models/LedgerEntry.js';
+import { VendorPayout } from '../models/VendorPayout.js';
+import { VendorRefund } from '../models/VendorRefund.js';
+import { syncPlatformIsolationAndInPersonData } from '../utils/startupSync.js';
 import { ROLES } from '../constants/roles.js';
 import { createTicketCode, signQrPayload } from '../services/qrService.js';
 
@@ -40,7 +47,13 @@ async function seed() {
     Poll.deleteMany({}),
     Notification.deleteMany({}),
     AuditLog.deleteMany({}),
-    PlatformConfig.deleteMany({})
+    PlatformConfig.deleteMany({}),
+    CommissionRule.deleteMany({}),
+    VendorPaymentProfile.deleteMany({}),
+    VendorTransaction.deleteMany({}),
+    LedgerEntry.collection.drop().catch(() => {}),
+    VendorPayout.deleteMany({}),
+    VendorRefund.deleteMany({})
   ]);
 
   await PlatformConfig.create({ key: 'default' });
@@ -1391,6 +1404,7 @@ async function seed() {
     }
   ]);
 
+  await syncPlatformIsolationAndInPersonData();
   console.log('[SEED] Completed! Sample QR Ticket Code:', ticket1Code);
   await disconnectDB();
 }

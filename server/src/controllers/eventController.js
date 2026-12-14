@@ -446,8 +446,23 @@ export const createEvent = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'Please enter an event category.');
   }
 
+  const cleanTitle = String(title).trim();
+  const escapedTitle = cleanTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const duplicateEvent = await Event.findOne({
+    organizer: req.user._id,
+    status: { $ne: 'cancelled' },
+    startDate: parsedStart,
+    title: { $regex: new RegExp(`^${escapedTitle}$`, 'i') }
+  }).select('_id title');
+  if (duplicateEvent) {
+    throw new ApiError(
+      409,
+      `Event "${duplicateEvent.title}" is already posted for this schedule. Duplicate event creation is not allowed.`
+    );
+  }
+
   const event = await Event.create({
-    title,
+    title: cleanTitle,
     slug: makeSlug(title),
     tagline,
     description,

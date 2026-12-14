@@ -3,6 +3,11 @@ export function formatINR(amount = 0) {
   return `₹${num.toLocaleString('en-IN')}`;
 }
 
+export function formatINRPaise(paise = 0) {
+  const inr = (Number(paise) || 0) / 100;
+  return `₹${inr.toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 export function formatMoney(inrAmount = 0) {
   return formatINR(Math.round(Number(inrAmount) || 0));
 }

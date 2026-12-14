@@ -82,7 +82,7 @@ export function AIArchitectModal({ open, onClose, onEventCreated, initialPrompt 
   };
 
   const handlePublishBlueprint = async () => {
-    if (!blueprint) return;
+    if (!blueprint || publishing) return;
     if (!form.startDate || !form.endDate) {
       toast('Please specify Event Start Date & Time and Close Date & Time.', 'error');
       return;

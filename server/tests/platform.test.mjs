@@ -19,6 +19,7 @@ import { VendorTask } from '../src/models/VendorTask.js';
 import { Ticket } from '../src/models/Ticket.js';
 import { Payment } from '../src/models/Payment.js';
 import { DocumentRecord } from '../src/models/DocumentRecord.js';
+import { AuditLog } from '../src/models/AuditLog.js';
 import { sweepExpiredEventPolls } from '../src/controllers/interactionController.js';
 import { encodeOtpForStorage } from '../src/utils/security.js';
 
@@ -608,6 +609,22 @@ test('Multi-vendor competitive RFP proposal window restricts both vendor bidding
   assert.equal(createRes.status, 201);
   const rfpId = createRes.data.rfp._id;
 
+  // Posting exact duplicate tender (same event, category, and title) is blocked (409),
+  // while posting a different category tender on the same event remains allowed.
+  const duplicateRfpRes = await api('/vendors/rfps', {
+    method: 'POST',
+    token: orgAuth.accessToken,
+    body: {
+      eventId: liveEv._id,
+      deliverableTitle: 'Competitive Test Lighting Rig',
+      shopCategory: 'Stage & AV Production',
+      budgetEstimate: 75000,
+      proposalOpensAt: new Date(now + 2 * 3600_000).toISOString(),
+      proposalDeadline: new Date(now + 6 * 3600_000).toISOString()
+    }
+  });
+  assert.equal(duplicateRfpRes.status, 409);
+
   try {
     // Bidding BEFORE proposal window opens MUST be rejected (400)
     const earlyBid = await api(`/vendors/rfps/${rfpId}/bid`, {
@@ -628,7 +645,7 @@ test('Multi-vendor competitive RFP proposal window restricts both vendor bidding
     });
     assert.equal(openWin.status, 200);
 
-    // Vendor CAN submit proposal inside dedicated window
+    // Vendor CAN submit 1 proposal inside dedicated window, and cannot upload a second/multiple proposal (409)
     const bidRes = await api(`/vendors/rfps/${rfpId}/bid`, {
       method: 'POST',
       token: vendorAuth.accessToken,
@@ -636,6 +653,13 @@ test('Multi-vendor competitive RFP proposal window restricts both vendor bidding
     });
     assert.equal(bidRes.status, 200);
     assert.equal(bidRes.data.rfp.proposals.length, 1);
+
+    const duplicateBidRes = await api(`/vendors/rfps/${rfpId}/bid`, {
+      method: 'POST',
+      token: vendorAuth.accessToken,
+      body: { bidAmount: 65000, proposedDays: 4, proposalNotes: 'Duplicate second proposal attempt' }
+    });
+    assert.equal(duplicateBidRes.status, 409);
 
     const proposalId = bidRes.data.rfp.proposals[0]._id;
 
@@ -1519,6 +1543,13 @@ test('Partner pay-first funnel, post-payment KYC upload, differential upgrade, a
     body: { planKey: 'starter' }
   });
   assert.equal(assignVendorPlan.status, 400);
+
+  const outboundVendorPay = await api('/payments/create-order', {
+    method: 'POST',
+    token: vendorAuth.accessToken,
+    body: { vendorTaskId: new mongoose.Types.ObjectId().toString(), paymentMethod: 'razorpay' }
+  });
+  assert.equal(outboundVendorPay.status, 400);
 });
 
 test('Role-separated login portals enforce backend role isolation and draft/scheduled/published locks', async () => {
@@ -1850,4 +1881,265 @@ test('Strict organiser & organisation isolation blocks cross-org venues, coupons
   assert.equal(orgBReplyOk.status, 201);
   assert.equal(adminResolveOk.status, 200);
   assert.equal(adminResolveOk.data.inquiry.status, 'resolved');
+});
+
+test('Vendor Finance & Commission Engine: ₹0 onboarding, commission hierarchy, idempotent webhook capture, payouts, refunds & strict RBAC', async () => {
+  const evRes = await api('/events');
+  const openEv = (evRes.data.events || []).find((e) => e.status === 'published');
+  assert.ok(openEv);
+
+  // 1. Free (₹0) vendor onboarding & profile verification
+  const dashInitial = await api('/vendor-finance/dashboard', { token: vendorAuth.accessToken });
+  assert.equal(dashInitial.status, 200);
+  assert.equal(dashInitial.data.registrationFeeInr, 0);
+  assert.equal(dashInitial.data.profile.registrationFeePaise, 0);
+
+  // RBAC: Organizer, Attendee, and Ground Staff cannot access vendor financial dashboard or admin commission rules
+  const [orgBlocked, attBlocked, staffBlockedAdmin] = await Promise.all([
+    api('/vendor-finance/dashboard', { token: orgAuth.accessToken }),
+    api('/vendor-finance/dashboard', { token: attendeeAuth.accessToken }),
+    api('/vendor-finance/admin/overview', { token: vendorAuth.accessToken })
+  ]);
+  assert.equal(orgBlocked.status, 403);
+  assert.equal(attBlocked.status, 403);
+  assert.equal(staffBlockedAdmin.status, 403);
+
+  // Cross-vendor isolation: Second vendor cannot read primary vendor financial records
+  const secEmail = `vendor.isolated.${Date.now()}@eventra.in`;
+  const otpSend = await api('/auth/send-registration-otp', { method: 'POST', body: { email: secEmail, portal: 'partner' } });
+  const otpVerify = await api('/auth/verify-registration-otp', {
+    method: 'POST',
+    body: { email: secEmail, otp: otpSend.data.devPreviewOtp }
+  });
+  const ven2Reg = await api('/auth/partner-register', {
+    method: 'POST',
+    body: {
+      role: 'vendor',
+      name: 'Second Vendor',
+      email: secEmail,
+      password: 'VendorIso@2026',
+      organization: 'Iso Stage Craft',
+      verificationToken: otpVerify.data.verificationToken
+    }
+  });
+  assert.equal(ven2Reg.status, 201);
+  assert.equal(ven2Reg.data.requiresSubscriptionPayment, false);
+  await User.updateOne({ _id: ven2Reg.data.user._id }, { $set: { verificationStatus: 'approved' } });
+
+  const ven2CrossDash = await api(`/vendor-finance/dashboard?vendorId=${vendorAuth.user._id}`, {
+    token: ven2Reg.data.accessToken
+  });
+  assert.equal(ven2CrossDash.status, 403);
+
+  // 2. Super Admin configures Platform Default (4%), Event Override (7%), and Vendor Override (₹250 fixed) with audit logging
+  const setDefault = await api('/vendor-finance/admin/commission-rules', {
+    method: 'PUT',
+    token: adminAuth.accessToken,
+    body: { scope: 'platform_default', commissionType: 'percentage', percentageRate: 4, gatewayFeePercent: 2, minPayoutInr: 100 }
+  });
+  assert.equal(setDefault.status, 200);
+
+  const setEventRule = await api('/vendor-finance/admin/commission-rules', {
+    method: 'PUT',
+    token: adminAuth.accessToken,
+    body: { scope: 'event', eventId: openEv._id, commissionType: 'percentage', percentageRate: 7, notes: 'Prime event rate' }
+  });
+  assert.equal(setEventRule.status, 200);
+
+  const setVendorRule = await api('/vendor-finance/admin/commission-rules', {
+    method: 'PUT',
+    token: adminAuth.accessToken,
+    body: { scope: 'vendor', vendorId: vendorAuth.user._id, commissionType: 'fixed', fixedAmountInr: 250, notes: 'Fixed vendor agreement' }
+  });
+  assert.equal(setVendorRule.status, 200);
+
+  const auditEntries = await AuditLog.find({ action: 'COMMISSION_RULE_UPDATED' });
+  assert.ok(auditEntries.length >= 3);
+
+  // 3. Failed & Cancelled orders must charge strictly ₹0 commission
+  const failOrd = await api('/vendor-finance/payments/create-order', {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: {
+      vendorId: vendorAuth.user._id,
+      eventId: openEv._id,
+      amountInr: 1000,
+      orderReference: 'ORD-FAIL-01',
+      idempotencyKey: 'idem_fail_01'
+    }
+  });
+  assert.equal(failOrd.status, 201);
+  const failedRes = await api(`/vendor-finance/payments/${failOrd.data.paymentId}/fail`, {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: { status: 'failed', reason: 'Insufficient funds' }
+  });
+  assert.equal(failedRes.status, 200);
+  assert.equal(failedRes.data.transaction.paymentStatus, 'failed');
+  assert.equal(failedRes.data.transaction.commissionAmountPaise, 0);
+
+  // 4. Create Idempotent Vendor Order -> Capture via signed Razorpay webhook -> Verify replay idempotency & snapshot freeze
+  const idemKey = `idem_vtx_cap_${Date.now()}`;
+  const ord1 = await api('/vendor-finance/payments/create-order', {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: {
+      vendorId: vendorAuth.user._id,
+      eventId: openEv._id,
+      amountInr: 5000,
+      orderType: 'vendor_order',
+      orderReference: 'ORD-LIVE-5000',
+      idempotencyKey: idemKey
+    }
+  });
+  assert.equal(ord1.status, 201);
+
+  const ordReplay = await api('/vendor-finance/payments/create-order', {
+    method: 'POST',
+    token: attendeeAuth.accessToken,
+    body: {
+      vendorId: vendorAuth.user._id,
+      eventId: openEv._id,
+      amountInr: 5000,
+      idempotencyKey: idemKey
+    }
+  });
+  assert.equal(ordReplay.status, 200);
+  assert.equal(ordReplay.data.transactionId, ord1.data.transactionId);
+
+  const gwPayId = `pay_vtx_wh_${Date.now()}`;
+  const whPayload = JSON.stringify({
+    event: 'payment.captured',
+    payload: { payment: { entity: { id: gwPayId, order_id: ord1.data.orderId, method: 'upi' } } }
+  });
+  const whSig = crypto
+    .createHmac('sha256', env.razorpayWebhookSecret || env.razorpayKeySecret)
+    .update(whPayload)
+    .digest('hex');
+
+  const wh1 = await fetch(`${baseUrl}/api/payments/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': whSig },
+    body: whPayload
+  });
+  assert.equal(wh1.status, 200);
+  const wh1Json = await wh1.json();
+  assert.equal(wh1Json.scope, 'vendor_transaction');
+  assert.equal(wh1Json.idempotentReplay, false);
+
+  // Duplicate webhook replay must NOT duplicate ledger entries or commissions
+  const wh2 = await fetch(`${baseUrl}/api/payments/webhook`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-razorpay-signature': whSig },
+    body: whPayload
+  });
+  const wh2Json = await wh2.json();
+  assert.equal(wh2Json.idempotentReplay, true);
+
+  // Verify fixed ₹250 vendor-specific commission won priority over 7% event override & 4% default
+  const txInspect = await api(`/vendor-finance/transactions/${ord1.data.paymentId}`, { token: vendorAuth.accessToken });
+  assert.equal(txInspect.status, 200);
+  assert.equal(txInspect.data.transaction.grossAmountPaise, 500000);
+  assert.equal(txInspect.data.transaction.commissionAmountPaise, 25000);
+  assert.equal(txInspect.data.transaction.gatewayFeePaise, 10000);
+  assert.equal(txInspect.data.transaction.vendorNetAmountPaise, 465000);
+  assert.equal(txInspect.data.transaction.commissionSnapshot.scope, 'vendor');
+
+  // Removing vendor override must fall back to 7% Event Override WITHOUT mutating historical transaction snapshot
+  await api(`/vendor-finance/admin/commission-rules/${setVendorRule.data.rule._id}`, {
+    method: 'DELETE',
+    token: adminAuth.accessToken
+  });
+  const txAfterRuleChange = await api(`/vendor-finance/transactions/${ord1.data.paymentId}`, { token: vendorAuth.accessToken });
+  assert.equal(txAfterRuleChange.data.transaction.commissionAmountPaise, 25000);
+
+  // 5. Verified Bank & Payout lifecycle + Payout Suspension + Post-payout Refund Recoverable Debt
+  const bankUpdate = await api('/vendor-finance/bank-profile', {
+    method: 'PUT',
+    token: vendorAuth.accessToken,
+    body: {
+      accountHolderName: 'RazorCloud India Pvt Ltd',
+      bankName: 'ICICI Bank',
+      accountNumber: '123456789012',
+      ifscCode: 'ICIC0000104',
+      upiId: 'razorcloud@icici'
+    }
+  });
+  assert.equal(bankUpdate.status, 200);
+  assert.equal(bankUpdate.data.profile.bankVerificationStatus, 'pending_verification');
+
+  // Unverified bank must block payout (400)
+  const blockedPayout = await api('/vendor-finance/payouts/request', {
+    method: 'POST',
+    token: vendorAuth.accessToken,
+    body: { amountInr: 4650 }
+  });
+  assert.equal(blockedPayout.status, 400);
+
+  await api(`/vendor-finance/admin/vendors/${vendorAuth.user._id}/verify-bank`, {
+    method: 'PATCH',
+    token: adminAuth.accessToken,
+    body: { status: 'verified' }
+  });
+
+  // Super Admin suspend blocks payout while preserving history; reactivate restores withdrawal
+  await api(`/vendor-finance/admin/vendors/${vendorAuth.user._id}/payout-eligibility`, {
+    method: 'PATCH',
+    token: adminAuth.accessToken,
+    body: { payoutEligible: false, reason: 'Compliance audit check' }
+  });
+  const suspendedPayoutAttempt = await api('/vendor-finance/payouts/request', {
+    method: 'POST',
+    token: vendorAuth.accessToken,
+    body: { amountInr: 4650 }
+  });
+  assert.equal(suspendedPayoutAttempt.status, 403);
+
+  await api(`/vendor-finance/admin/vendors/${vendorAuth.user._id}/payout-eligibility`, {
+    method: 'PATCH',
+    token: adminAuth.accessToken,
+    body: { payoutEligible: true }
+  });
+
+  const reqPayout = await api('/vendor-finance/payouts/request', {
+    method: 'POST',
+    token: vendorAuth.accessToken,
+    body: { amountInr: 4650, idempotencyKey: `idem_po_${Date.now()}` }
+  });
+  assert.equal(reqPayout.status, 201);
+
+  const completePayout = await api(`/vendor-finance/admin/payouts/${reqPayout.data.payout._id}/action`, {
+    method: 'POST',
+    token: adminAuth.accessToken,
+    body: { action: 'complete', utrReference: 'UTR-TEST-9901' }
+  });
+  assert.equal(completePayout.status, 200);
+  assert.equal(completePayout.data.payout.status, 'completed');
+
+  // Duplicate payout settlement must fail (400)
+  const dupComplete = await api(`/vendor-finance/admin/payouts/${reqPayout.data.payout._id}/action`, {
+    method: 'POST',
+    token: adminAuth.accessToken,
+    body: { action: 'complete' }
+  });
+  assert.equal(dupComplete.status, 400);
+
+  // 6. Post-payout Partial Refund proportionally reverses commission AND records recoverable balance
+  const partialRefund = await api(`/vendor-finance/admin/transactions/${ord1.data.paymentId}/refund`, {
+    method: 'POST',
+    token: adminAuth.accessToken,
+    body: { refundAmountInr: 2500, reason: 'Partial milestone reduction', isDispute: true, idempotencyKey: `ref_p1_${Date.now()}` }
+  });
+  assert.equal(partialRefund.status, 200);
+  assert.equal(partialRefund.data.refund.commissionReversedPaise, 12500);
+  assert.ok(partialRefund.data.refund.recoverableDebtAddedPaise > 0);
+
+  // Export CSV report works cleanly
+  const exportRes = await fetch(`${baseUrl}/api/vendor-finance/export?format=csv`, {
+    headers: { Authorization: `Bearer ${vendorAuth.accessToken}` }
+  });
+  assert.equal(exportRes.status, 200);
+  const csvBody = await exportRes.text();
+  assert.match(csvBody, /Transaction ID/);
+  assert.match(csvBody, new RegExp(ord1.data.transactionId));
 });

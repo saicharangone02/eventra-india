@@ -5,6 +5,7 @@ import { Ticket } from '../models/Ticket.js';
 import { Payment } from '../models/Payment.js';
 import { User } from '../models/User.js';
 import { VendorTask } from '../models/VendorTask.js';
+import { VendorTransaction } from '../models/VendorTransaction.js';
 import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { getSingletonConfig } from '../models/PlatformConfig.js';
@@ -20,6 +21,12 @@ import {
 } from '../utils/partnerPlans.js';
 import { validatePromoCodeForUser, redeemEventCouponAtomic } from '../utils/promoHelper.js';
 import { assertEventOpenForRegistration } from '../utils/eventLifecycle.js';
+import {
+  captureVendorTransaction,
+  failOrCancelVendorTransaction,
+  processVendorRefund,
+  recordVendorTaskSettlementInLedger
+} from '../services/vendorFinanceService.js';
 
 function createTransactionId() {
   const hex = crypto.randomBytes(4).toString('hex').toUpperCase();
@@ -212,92 +219,12 @@ export const createPaymentOrder = asyncHandler(async (req, res) => {
     });
   }
 
-  // Path A: Vendor paying Shop Setup / Stall Rent / Sponsorship Invoice (collected into Admin Treasury)
+  // Path A: Legacy outbound vendor stall checkout disabled — Organisers fund & settle vendor contracts directly
   if (vendorTaskId) {
-    const task = await VendorTask.findById(vendorTaskId).populate('event', 'title organizer');
-    if (!task) throw new ApiError(404, 'Vendor contract not found.');
-    if (String(task.vendor) !== String(req.user._id) && req.user.role !== 'super_admin') {
-      throw new ApiError(403, 'You can only pay your own stall & sponsorship invoices.');
-    }
-    if (task.contractType === 'service_payout') {
-      throw new ApiError(400, 'Service payout contracts are settled by the organizer/admin.');
-    }
-    if (task.paymentStatus === 'paid' || task.paymentStatus === 'settled') {
-      throw new ApiError(400, 'This stall/sponsorship invoice has already been paid.');
-    }
-
-    const baseCommercial = (task.stallRent || 0) > 0 || (task.setupCost || 0) > 0
-      ? (task.stallRent || 0) + (task.setupCost || 0)
-      : (task.sponsorshipValue || 0);
-    const deposit = task.securityDeposit || 0;
-    const taxAmount = Math.round(baseCommercial * ((config.gstRatePercent || 18) / 100));
-    const platformCommission = Math.round(baseCommercial * ((config.vendorFacilitationFeePercent || 4) / 100));
-    const organizerNetShare = Math.max(0, baseCommercial - platformCommission) + deposit;
-    const totalAmount = baseCommercial + taxAmount + deposit;
-
-    validateIndianPaymentRail(paymentMethod, totalAmount);
-
-    const amountPaise = totalAmount * 100;
-    const txnId = createTransactionId();
-
-    const rzpOrder = await tryCreateRazorpayOrder(amountPaise, txnId);
-    const orderId = rzpOrder?.id || `order_ev_${crypto.randomBytes(6).toString('hex')}`;
-    const orderToken = signGatewayOrder(orderId, amountPaise);
-
-    const payment = await Payment.create({
-      transactionId: txnId,
-      gatewayOrderId: orderId,
-      gatewayProvider: rzpOrder ? 'razorpay' : 'eventra_gateway',
-      paymentType: 'vendor_sponsorship',
-      event: task.event._id,
-      user: req.user._id,
-      vendorTask: task._id,
-      tierName: `${task.shopCategory || task.packageTier.toUpperCase()} (${task.boothCode})`,
-      seats: [],
-      quantity: 1,
-      subtotal: baseCommercial + deposit,
-      discountAmount: 0,
-      platformFee: 0,
-      platformCommission,
-      organizerNetShare,
-      taxAmount,
-      totalAmount,
-      collectedInto: 'ADMIN_TREASURY',
-      settlementStatus: 'held_in_treasury',
-      currency: 'INR',
-      paymentMethod,
-      payerName: payerName || req.user.name,
-      payerEmail: payerEmail || req.user.email,
-      paymentStatus: 'pending'
-    });
-
-    const upiUri = `upi://pay?pa=${encodeURIComponent(activeTreasuryUpi)}&pn=EventraTreasury&am=${totalAmount}&cu=INR&tn=${encodeURIComponent(txnId)}`;
-
-    return res.status(201).json({
-      success: true,
-      mode: rzpOrder ? 'razorpay_live' : 'eventra_gateway',
-      keyId: env.razorpayKeyId || null,
-      orderId,
-      orderToken,
-      paymentId: payment._id,
-      transactionId: txnId,
-      amount: totalAmount,
-      amountPaise,
-      currency: 'INR',
-      upiUri,
-      upiVpa: activeTreasuryUpi,
-      collectedInto: 'ADMIN_TREASURY',
-      breakdown: {
-        subtotal: baseCommercial,
-        securityDeposit: deposit,
-        discountAmount: 0,
-        platformFee: 0,
-        platformCommission,
-        organizerNetShare,
-        taxAmount,
-        totalAmount
-      }
-    });
+    throw new ApiError(
+      400,
+      'Outbound vendor payment checkout is disabled. Vendors onboard free (₹0) and Organisers settle vendor contracts directly.'
+    );
   }
 
   // Path A2: Organizer Funding Vendor Contract Escrow via Razorpay
@@ -1033,6 +960,19 @@ export const verifyPaymentOrder = asyncHandler(async (req, res) => {
       targetId: payment.transactionId,
       details: `${isDirectService ? 'Settled' : 'Funded Escrow'} ₹${payment.totalAmount} for ${rfp?.deliverableTitle}`
     });
+
+    if (isDirectService && rfp) {
+      await recordVendorTaskSettlementInLedger({
+        task: rfp,
+        payerUser: req.user,
+        gatewayPaymentId: payment.gatewayPaymentId,
+        gatewayOrderId: payment.gatewayOrderId,
+        utrReference: settleRef,
+        paymentMethod: payment.paymentMethod || 'razorpay',
+        grossInr: payment.subtotal || payment.totalAmount,
+        sourceLabel: 'Direct Work Order Settled via Razorpay'
+      }).catch(() => {});
+    }
 
     return res.json({ success: true, payment, rfp });
   }
@@ -1913,7 +1853,24 @@ export const handleRazorpayWebhook = asyncHandler(async (req, res) => {
     const orderId = entity.order_id;
     const payment = orderId ? await Payment.findOne({ gatewayOrderId: orderId }).populate('event user') : null;
     if (!payment) {
-      return res.json({ success: true, ignored: true, reason: 'Order not matched' });
+      const vtx = orderId ? await VendorTransaction.findOne({ gatewayOrderId: orderId }) : null;
+      if (!vtx) {
+        return res.json({ success: true, ignored: true, reason: 'Order not matched' });
+      }
+      const captured = await captureVendorTransaction({
+        transactionId: vtx._id,
+        gatewayOrderId: orderId,
+        gatewayPaymentId: entity.id || '',
+        paymentMethod: entity.method || vtx.paymentMethod || 'razorpay',
+        sourceLabel: 'Razorpay Webhook'
+      });
+      return res.json({
+        success: true,
+        handled: 'payment.captured',
+        scope: 'vendor_transaction',
+        idempotentReplay: captured.idempotentReplay,
+        transactionId: captured.transaction.transactionId
+      });
     }
 
     if (payment.paymentStatus !== 'succeeded') {
@@ -2014,13 +1971,52 @@ export const handleRazorpayWebhook = asyncHandler(async (req, res) => {
     return res.json({ success: true, handled: 'payment.captured', transactionId: payment.transactionId });
   }
 
+  if (eventType === 'payment.failed') {
+    const entity = payload.payment?.entity || {};
+    const orderId = entity.order_id;
+    const vtx = orderId ? await VendorTransaction.findOne({ gatewayOrderId: orderId }) : null;
+    if (vtx) {
+      const updated = await failOrCancelVendorTransaction({
+        transactionId: vtx._id,
+        status: 'failed',
+        reason: entity.error_description || entity.error_reason || 'Razorpay payment failed webhook'
+      });
+      return res.json({
+        success: true,
+        handled: 'payment.failed',
+        scope: 'vendor_transaction',
+        transactionId: updated.transactionId
+      });
+    }
+    return res.json({ success: true, ignored: true, reason: 'Failed payment order not matched' });
+  }
+
   if (eventType === 'refund.processed') {
     const refundEntity = payload.refund?.entity || {};
     const payment = refundEntity.payment_id
       ? await Payment.findOne({ gatewayPaymentId: refundEntity.payment_id })
       : null;
     if (!payment) {
-      return res.json({ success: true, ignored: true, reason: 'Payment not matched' });
+      const vtx = refundEntity.payment_id
+        ? await VendorTransaction.findOne({ gatewayPaymentId: refundEntity.payment_id })
+        : null;
+      if (!vtx) {
+        return res.json({ success: true, ignored: true, reason: 'Payment not matched' });
+      }
+      const refRes = await processVendorRefund({
+        transactionId: vtx._id,
+        refundAmountInr: refundEntity.amount ? refundEntity.amount / 100 : null,
+        gatewayRefundId: refundEntity.id || '',
+        skipGatewayApi: true,
+        reason: refundEntity.notes?.reason || 'Razorpay webhook refund confirmation'
+      });
+      return res.json({
+        success: true,
+        handled: 'refund.processed',
+        scope: 'vendor_transaction',
+        idempotentReplay: refRes.idempotentReplay,
+        refundReference: refRes.refund.refundReference
+      });
     }
 
     const now = new Date();

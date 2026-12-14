@@ -32,11 +32,13 @@ export function PartnerVerificationGate() {
   const [creatingOrder, setCreatingOrder] = useState(false);
   const [docValues, setDocValues] = useState({});
 
+  const isOrganizer = user?.role === 'organizer';
   const isRejected = user?.verificationStatus === 'rejected';
   const needsSubscriptionPayment =
-    user?.partnerPlan?.status === 'pending_payment' ||
-    !user?.partnerPlan?.planKey ||
-    user?.partnerPlan?.status === 'none';
+    isOrganizer &&
+    (user?.partnerPlan?.status === 'pending_payment' ||
+      !user?.partnerPlan?.planKey ||
+      user?.partnerPlan?.status === 'none');
   const kycCount = Array.isArray(user?.kycDocuments) ? user.kycDocuments.length : 0;
   const needsInitialKycUpload = !needsSubscriptionPayment && kycCount < 2;
   const canSubmitKyc = !needsSubscriptionPayment && (needsInitialKycUpload || isRejected);
@@ -44,16 +46,20 @@ export function PartnerVerificationGate() {
   const docSchema = user?.role === 'vendor' ? VENDOR_KYC_SCHEMA : ORGANIZER_KYC_SCHEMA;
 
   useEffect(() => {
+    if (!isOrganizer) {
+      setPlans([]);
+      return;
+    }
     apiRequest('/auth/plans')
       .then((res) => {
-        const list = user?.role === 'vendor' ? (res.vendorPlans || []) : (res.organizerPlans || []);
+        const list = res.organizerPlans || [];
         setPlans(list);
         if (!selectedPlanKey && list.length) {
           setSelectedPlanKey(user?.partnerPlan?.planKey || list[0].key);
         }
       })
       .catch(() => {});
-  }, [user?.role, user?.partnerPlan?.planKey, selectedPlanKey]);
+  }, [isOrganizer, user?.partnerPlan?.planKey, selectedPlanKey]);
 
   const activeSelectedPlan = plans.find((p) => p.key === selectedPlanKey) || plans[0] || null;
 
@@ -142,10 +148,10 @@ export function PartnerVerificationGate() {
                 {needsSubscriptionPayment
                   ? 'Step 2 Required: Pay Subscription Fee'
                   : needsInitialKycUpload
-                    ? 'Step 3 Required: Upload KYC Documents'
+                    ? `${isOrganizer ? 'Step 3' : 'Step 2'} Required: Upload KYC Documents`
                     : isRejected
                       ? 'KYC Verification Rejected'
-                      : 'Step 4: Awaiting Super Admin Approval'}
+                      : `${isOrganizer ? 'Step 4' : 'Step 3'}: Awaiting Super Admin Approval`}
               </StatusBadge>
               <h1 className="text-2xl font-bold text-[#18181B] font-display mt-1.5">
                 {user?.organization || user?.name}
@@ -161,26 +167,34 @@ export function PartnerVerificationGate() {
           </NeonButton>
         </div>
 
-        {/* 4-Step Partner Onboarding Tracker */}
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-2.5 text-xs">
+        {/* Partner Onboarding Tracker (Organizers have Subscription Step; Vendors onboard free at ₹0) */}
+        <div className={`grid grid-cols-1 ${isOrganizer ? 'sm:grid-cols-4' : 'sm:grid-cols-3'} gap-2.5 text-xs`}>
           <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
             <p className="font-bold">1. Account</p>
-            <p className="text-[11px] opacity-80">Profile &amp; bank saved</p>
+            <p className="text-[11px] opacity-80">
+              {isOrganizer ? 'Profile & bank saved' : 'Free ₹0 vendor profile saved'}
+            </p>
           </div>
-          <div className={`p-3 rounded-xl border ${needsSubscriptionPayment ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#92400E]' : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'}`}>
-            <p className="font-bold">2. Pay Subscription</p>
-            <p className="text-[11px] opacity-80">{needsSubscriptionPayment ? 'Payment required first' : `Paid (${user?.partnerPlan?.planName || 'Active'})`}</p>
-          </div>
+          {isOrganizer && (
+            <div className={`p-3 rounded-xl border ${needsSubscriptionPayment ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#92400E]' : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'}`}>
+              <p className="font-bold">2. Pay Subscription</p>
+              <p className="text-[11px] opacity-80">{needsSubscriptionPayment ? 'Payment required first' : `Paid (${user?.partnerPlan?.planName || 'Active'})`}</p>
+            </div>
+          )}
           <div className={`p-3 rounded-xl border ${needsSubscriptionPayment ? 'bg-[#FAF9F6] border-[#E4E4E7] text-[#71717A]' : needsInitialKycUpload || isRejected ? 'bg-[#FFFBEB] border-[#F59E0B] text-[#92400E]' : 'bg-[#ECFDF5] border-[#A7F3D0] text-[#065F46]'}`}>
-            <p className="font-bold">3. Upload KYC</p>
+            <p className="font-bold">{isOrganizer ? '3. Upload KYC' : '2. Upload KYC'}</p>
             <p className="text-[11px] opacity-80">
               {needsSubscriptionPayment ? 'Unlocks after payment' : needsInitialKycUpload ? 'Upload 2+ KYC docs' : `${kycCount} docs uploaded`}
             </p>
           </div>
           <div className={`p-3 rounded-xl border ${needsSubscriptionPayment || needsInitialKycUpload ? 'bg-[#FAF9F6] border-[#E4E4E7] text-[#71717A]' : isRejected ? 'bg-[#FFF1F2] border-[#FECDD3] text-[#E11D48]' : 'bg-[#FFFBEB] border-[#FDE68A] text-[#92400E]'}`}>
-            <p className="font-bold">4. Admin Approval</p>
+            <p className="font-bold">{isOrganizer ? '4. Admin Approval' : '3. Admin Approval'}</p>
             <p className="text-[11px] opacity-80">
-              {needsSubscriptionPayment || needsInitialKycUpload ? 'Locked until Steps 2 & 3' : isRejected ? 'Action required' : 'In Super Admin queue'}
+              {needsSubscriptionPayment || needsInitialKycUpload
+                ? `Locked until ${isOrganizer ? 'Steps 2 & 3' : 'Step 2'}`
+                : isRejected
+                  ? 'Action required'
+                  : 'In Super Admin queue'}
             </p>
           </div>
         </div>
@@ -240,11 +254,15 @@ export function PartnerVerificationGate() {
               </p>
             ) : needsInitialKycUpload ? (
               <p className="text-[#065F46] font-medium">
-                Subscription settled for <strong>{user?.partnerPlan?.planName}</strong>! Upload at least 2 valid KYC documents below to enter the Super Admin approval queue.
+                {isOrganizer
+                  ? <>Subscription settled for <strong>{user?.partnerPlan?.planName}</strong>! Upload at least 2 valid KYC documents below to enter the Super Admin approval queue.</>
+                  : 'Your free Vendor account is ready! Upload at least 2 valid Indian KYC documents below to enter the Super Admin approval queue.'}
               </p>
             ) : (
               <p>
-                Your subscription (<strong>{user?.partnerPlan?.planName}</strong>) and KYC documents have been submitted and are in the <strong>Super Admin Approval Phase</strong>. Your commercial dashboard unlocks once verified.
+                {isOrganizer
+                  ? <>Your subscription (<strong>{user?.partnerPlan?.planName}</strong>) and KYC documents have been submitted and are in the <strong>Super Admin Approval Phase</strong>. Your commercial dashboard unlocks once verified.</>
+                  : <>Your KYC documents have been submitted and are in the <strong>Super Admin Approval Phase</strong>. Your Vendor dashboard unlocks once verified.</>}
               </p>
             )}
           </div>
@@ -344,23 +362,25 @@ export function PartnerVerificationGate() {
         )}
       </GlassCard>
 
-      <PaymentGatewayModal
-        open={Boolean(pendingPlanOrder)}
-        order={pendingPlanOrder}
-        payer={{ name: user?.name, email: user?.email, contact: user?.phone }}
-        onSuccess={async (verified) => {
-          setPendingPlanOrder(null);
-          await refreshUser();
-          toast(
-            `Subscription paid (Ref: ${verified?.payment?.transactionId || 'Settled'})! KYC upload is now unlocked.`,
-            'success'
-          );
-        }}
-        onCancel={() => {
-          setPendingPlanOrder(null);
-          toast('Subscription payment cancelled.', 'info');
-        }}
-      />
+      {isOrganizer && (
+        <PaymentGatewayModal
+          open={Boolean(pendingPlanOrder)}
+          order={pendingPlanOrder}
+          payer={{ name: user?.name, email: user?.email, contact: user?.phone }}
+          onSuccess={async (verified) => {
+            setPendingPlanOrder(null);
+            await refreshUser();
+            toast(
+              `Subscription paid (Ref: ${verified?.payment?.transactionId || 'Settled'})! KYC upload is now unlocked.`,
+              'success'
+            );
+          }}
+          onCancel={() => {
+            setPendingPlanOrder(null);
+            toast('Subscription payment cancelled.', 'info');
+          }}
+        />
+      )}
     </div>
   );
 }

@@ -12,6 +12,7 @@ import { PasswordInput } from '../components/ui/PasswordInput.jsx';
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
 import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
 import { ComplaintThreadDrawer } from '../components/support/ComplaintThreadDrawer.jsx';
+import { AdminVendorFinanceSection } from '../components/admin/AdminVendorFinanceSection.jsx';
 import { MethodDonutChart, VelocityAreaChart } from '../components/charts/AnalyticsCharts.jsx';
 import { formatINR } from '../utils/format.js';
 
@@ -623,6 +624,8 @@ export function AdminDashboard() {
       {/* TAB 1B: SUPER ADMIN VENDORS, ESCROWS, PAYOUTS & SUBSCRIPTIONS ENGINE */}
       {tab === 'vendors_finance' && (
         <div className="space-y-6">
+          <AdminVendorFinanceSection />
+
           <GlassCard className="p-6 space-y-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>

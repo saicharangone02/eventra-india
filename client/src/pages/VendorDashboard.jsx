@@ -1,16 +1,16 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  Building2, DollarSign,
-  CreditCard, CheckCircle2, Landmark, FileText, Download, Wand2, MessageSquare, AlertTriangle, Link2, Upload, ShieldCheck, XCircle, Send, Lock
+  Building2, DollarSign, Wallet,
+  CheckCircle2, Landmark, FileText, Download, Wand2, MessageSquare, AlertTriangle, Link2, Upload, ShieldCheck, XCircle, Send, Lock
 } from 'lucide-react';
 import { apiRequest, downloadProtectedFile } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import { useToast } from '../context/ToastContext.jsx';
 import { GlassCard, NeonButton, StatCard, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { DashboardLayout } from '../components/layout/DashboardLayout.jsx';
-import { PaymentGatewayModal } from '../components/events/PaymentGatewayModal.jsx';
 import { VendorMessageDrawer } from '../components/vendors/VendorMessageDrawer.jsx';
+import { VendorFinancialSection } from '../components/vendors/VendorFinancialSection.jsx';
 import { formatINR, getProposalWindowStatus, readValidatedUploadFile } from '../utils/format.js';
 import { downloadSowContractPDF } from '../utils/pdfGenerators.js';
 
@@ -23,7 +23,6 @@ export function VendorDashboard() {
   const [loading, setLoading] = useState(true);
   const [nowTick, setNowTick] = useState(Date.now());
   const [tab, setTab] = useState('rfps');
-  const [pendingOrder, setPendingOrder] = useState(null);
   const [activeThreadTask, setActiveThreadTask] = useState(null);
 
   const [bidDrafts, setBidDrafts] = useState({});
@@ -37,6 +36,7 @@ export function VendorDashboard() {
     accountNumberMasked: user?.bankDetails?.accountNumberMasked || ''
   });
   const [savingBank, setSavingBank] = useState(false);
+  const [submittingRfpId, setSubmittingRfpId] = useState('');
 
   const loadData = useCallback(async () => {
     try {
@@ -64,23 +64,6 @@ export function VendorDashboard() {
     return () => clearInterval(t);
   }, []);
 
-  const handlePayWithRazorpay = async (task) => {
-    try {
-      const order = await apiRequest('/payments/create-order', {
-        method: 'POST',
-        body: {
-          vendorTaskId: task._id,
-          paymentMethod: 'razorpay',
-          payerName: user?.name,
-          payerEmail: user?.email
-        }
-      });
-      setPendingOrder(order);
-    } catch (err) {
-      toast(err.message, 'error');
-    }
-  };
-
   const handleDraftSowAI = async (rfp) => {
     const draft = bidDrafts[rfp._id] || {};
     const amount = draft.bidAmount || rfp.sponsorshipValue;
@@ -107,7 +90,13 @@ export function VendorDashboard() {
 
   const handleBidRfp = async (e, rfp) => {
     e.preventDefault();
+    if (submittingRfpId === rfp._id) return;
+    if ((rfp.proposals || []).some((p) => String(p.vendor?._id || p.vendor) === String(user?._id))) {
+      toast('You have already uploaded a proposal for this RFP. Multiple proposals are not allowed.', 'info');
+      return;
+    }
     const draft = bidDrafts[rfp._id] || {};
+    setSubmittingRfpId(rfp._id);
     try {
       await apiRequest(`/vendors/rfps/${rfp._id}/bid`, {
         method: 'POST',
@@ -122,6 +111,8 @@ export function VendorDashboard() {
       loadData();
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      setSubmittingRfpId('');
     }
   };
 
@@ -182,12 +173,18 @@ export function VendorDashboard() {
     e.preventDefault();
     setSavingBank(true);
     try {
-      await apiRequest('/auth/profile', {
-        method: 'PATCH',
-        body: { bankDetails: bankForm }
+      await apiRequest('/vendor-finance/bank-profile', {
+        method: 'PUT',
+        body: {
+          accountHolderName: bankForm.accountHolderName,
+          bankName: bankForm.bankName,
+          accountNumber: bankForm.accountNumberMasked,
+          ifscCode: bankForm.ifscCode,
+          upiId: bankForm.upiId
+        }
       });
       await refreshUser();
-      toast('Payout bank & UPI verification details updated!', 'success');
+      toast('Payout bank & UPI profile submitted for verification!', 'success');
     } catch (err) {
       toast(err.message, 'error');
     } finally {
@@ -217,7 +214,7 @@ export function VendorDashboard() {
       .filter((t) => t.contractType === 'service_payout' && t.paymentStatus === 'settled')
       .reduce((s, t) => s + (t.netPayableAmount || 0), 0);
 
-  const directAndBoothTasks = tasks.filter((t) => t.contractType !== 'rfp_escrow');
+  const directWorkOrders = tasks.filter((t) => t.contractType === 'service_payout');
   const openRfpsCount = rfps.filter((r) => r.rfpStatus === 'open_rfp').length;
 
   return (
@@ -229,7 +226,8 @@ export function VendorDashboard() {
       onTabChange={setTab}
       navItems={[
         { id: 'rfps', label: 'RFPs & Escrow Milestones', icon: FileText, badge: rfps.length },
-        { id: 'contracts', label: 'Direct Work Orders', icon: Building2, badge: directAndBoothTasks.length },
+        { id: 'contracts', label: 'Direct Work Orders', icon: Building2, badge: directWorkOrders.length },
+        { id: 'finance', label: 'Financials & Payouts', icon: Wallet },
         { id: 'verification', label: 'Verification & Bank', icon: ShieldCheck }
       ]}
     >
@@ -279,7 +277,7 @@ export function VendorDashboard() {
         <StatCard
           icon={Building2}
           label="Direct Work Orders"
-          value={directAndBoothTasks.length}
+          value={directWorkOrders.length}
           subtext="Organiser pays you on completion"
           accent="violet"
         />
@@ -333,6 +331,9 @@ export function VendorDashboard() {
                 const dDraft = deliveryDrafts[rfp._id] || {};
                 const displayClauses = draft.clauses || rfp.sowClauses || [];
                 const win = getProposalWindowStatus(rfp, nowTick);
+                const myProposal = (rfp.proposals || []).find(
+                  (p) => String(p.vendor?._id || p.vendor) === String(user?._id)
+                );
                 const statusColor =
                   rfp.rfpStatus === 'released'
                     ? 'emerald'
@@ -402,20 +403,35 @@ export function VendorDashboard() {
                       </div>
                     )}
 
-                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && !win.isOpen && (
+                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && myProposal && (
+                      <div className="p-4 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] space-y-1.5 text-xs">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <p className="font-bold text-[#065F46] flex items-center gap-1.5">
+                            <CheckCircle2 className="w-4 h-4 shrink-0" /> Proposal Uploaded (One Proposal Per Vendor Limit)
+                          </p>
+                          <StatusBadge color="emerald">Submitted • Locked</StatusBadge>
+                        </div>
+                        <p className="text-[#18181B]">
+                          Your quote of <strong className="font-mono text-[#065F46]">{formatINR(myProposal.bidAmount)}</strong> ({myProposal.proposedDays}d SLA) is recorded for this RFP. Multiple proposals cannot be uploaded.
+                        </p>
+                        {myProposal.proposalNotes && (
+                          <p className="text-[11px] text-[#71717A]">Notes: {myProposal.proposalNotes}</p>
+                        )}
+                      </div>
+                    )}
+
+                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && !win.isOpen && !myProposal && (
                       <div className="p-4 rounded-xl bg-[#FFF1F2] border border-[#FECDD3] text-xs text-[#9F1239] space-y-1">
                         <p className="font-bold">Dedicated Proposal Submission Window Locked</p>
                         <p>{win.message}</p>
                       </div>
                     )}
 
-                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && win.isOpen && (
+                    {['open_rfp', 'bid_submitted'].includes(rfp.rfpStatus) && win.isOpen && !myProposal && (
                       <form onSubmit={(e) => handleBidRfp(e, rfp)} className="p-4 rounded-xl bg-white border border-[#E4E4E7] space-y-3 text-xs">
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <p className="font-bold text-[#18181B]">
-                            {(rfp.proposals || []).some((p) => String(p.vendor) === String(user?._id))
-                              ? 'Update Your Competitive Quote & SOW Proposal'
-                              : 'Submit Competitive Commercial Quote & SOW Proposal'}
+                            Submit Commercial Quote &amp; SOW Proposal (One-Time Submission)
                           </p>
                           {(rfp.proposals || []).length > 0 && (
                             <span className="font-mono text-[11px] text-[#71717A]">{rfp.proposals.length} proposal(s) submitted</span>
@@ -450,8 +466,8 @@ export function VendorDashboard() {
                           <NeonButton type="button" size="sm" variant="glass" onClick={() => handleDraftSowAI(rfp)}>
                             <Wand2 className="w-3.5 h-3.5 text-[#065F46]" /> AI Draft SOW Clauses
                           </NeonButton>
-                          <NeonButton type="submit" size="sm" variant="cyan">
-                            Submit Proposal to Organizer
+                          <NeonButton type="submit" size="sm" variant="cyan" disabled={submittingRfpId === rfp._id}>
+                            {submittingRfpId === rfp._id ? 'Submitting...' : 'Submit Proposal to Organizer'}
                           </NeonButton>
                         </div>
                       </form>
@@ -599,14 +615,13 @@ export function VendorDashboard() {
 
           {loading ? (
             <div className="h-40 rounded-2xl bg-[#FAF9F6] animate-pulse" />
-          ) : directAndBoothTasks.length === 0 ? (
+          ) : directWorkOrders.length === 0 ? (
             <div className="p-8 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] text-center space-y-3">
               <p className="text-sm text-[#71717A]">No direct work orders assigned yet. Organizers hire verified vendors directly here or via Open RFPs.</p>
             </div>
           ) : (
             <div className="space-y-4">
-              {directAndBoothTasks.map((t) => {
-                const isInbound = t.contractType !== 'service_payout';
+              {directWorkOrders.map((t) => {
                 const netAmount = t.netPayableAmount || t.sponsorshipValue;
 
                 return (
@@ -614,9 +629,7 @@ export function VendorDashboard() {
                     <div className="flex flex-wrap items-start justify-between gap-4">
                       <div>
                         <div className="flex flex-wrap items-center gap-2">
-                          <StatusBadge color={isInbound ? 'amber' : 'cyan'}>
-                            {isInbound ? 'Optional Stall Lease' : 'Work Order (Organiser Pays You)'}
-                          </StatusBadge>
+                          <StatusBadge color="cyan">Work Order (Organiser Pays You)</StatusBadge>
                           <StatusBadge color="violet">{t.boothCode}</StatusBadge>
                           <StatusBadge color={t.paymentStatus === 'paid' || t.paymentStatus === 'settled' ? 'emerald' : 'amber'}>
                             {t.paymentStatus.replace(/_/g, ' ')}
@@ -629,9 +642,7 @@ export function VendorDashboard() {
                       </div>
 
                       <div className="text-right space-y-0.5 font-mono">
-                        <p className="text-xs text-[#71717A]">
-                          {isInbound ? 'Floor Space Fee' : 'Receivable Payout (Incl. GST, net TDS)'}
-                        </p>
+                        <p className="text-xs text-[#71717A]">Receivable Payout (Incl. GST, net TDS)</p>
                         <p className="text-xl font-bold text-[#065F46]">{formatINR(netAmount)}</p>
                         <p className="text-[11px] text-[#71717A]">{t.invoiceNumber}</p>
                       </div>
@@ -654,7 +665,7 @@ export function VendorDashboard() {
                       </div>
                     )}
 
-                    {!isInbound && t.paymentStatus !== 'settled' && (
+                    {t.paymentStatus !== 'settled' && (
                       <div className="p-3.5 rounded-xl bg-white border border-[#E4E4E7] flex flex-wrap items-center justify-between gap-3 text-xs">
                         <div className="flex items-center gap-2">
                           <input
@@ -718,6 +729,11 @@ export function VendorDashboard() {
             </div>
           )}
         </GlassCard>
+      )}
+
+      {/* TAB 2A: PRODUCTION VENDOR FINANCIAL LEDGER, COMMISSIONS & PAYOUTS */}
+      {tab === 'finance' && (
+        <VendorFinancialSection onGoVerification={() => setTab('verification')} />
       )}
 
       {/* TAB 2B: VENDOR VERIFICATION & BANK SETTLEMENT PROFILE */}
@@ -813,22 +829,6 @@ export function VendorDashboard() {
           </GlassCard>
         </div>
       )}
-
-      <PaymentGatewayModal
-        open={!!pendingOrder}
-        order={pendingOrder}
-        payer={{ name: user?.name, email: user?.email, contact: user?.phone }}
-        onSuccess={async (verified) => {
-          setPendingOrder(null);
-          await refreshUser();
-          toast(`Razorpay payment confirmed! Ref: ${verified.payment.transactionId}`, 'success');
-          loadData();
-        }}
-        onCancel={() => {
-          setPendingOrder(null);
-          toast('Razorpay payment cancelled.', 'info');
-        }}
-      />
 
       <VendorMessageDrawer
         open={!!activeThreadTask}

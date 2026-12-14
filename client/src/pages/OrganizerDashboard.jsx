@@ -157,6 +157,7 @@ export function OrganizerDashboard() {
     eventId: '',
     deliverableTitle: '',
     shopCategory: 'Stage & Acoustic AV Production',
+    customShopCategory: '',
     budgetEstimate: 120000,
     deliverableNotes: '',
     proposalOpensAt: defaultProposalOpenStr,
@@ -174,6 +175,8 @@ export function OrganizerDashboard() {
     message: ''
   });
   const [submittingComplaint, setSubmittingComplaint] = useState(false);
+  const [submittingRfp, setSubmittingRfp] = useState(false);
+  const [savingEvent, setSavingEvent] = useState(false);
   const [revisionDrafts, setRevisionDrafts] = useState({});
   const [orgTreasury, setOrgTreasury] = useState(null);
   const [orgPlans, setOrgPlans] = useState([]);
@@ -282,12 +285,20 @@ export function OrganizerDashboard() {
       ]);
       const rawEvents = evRes.events || [];
       const nowMs = Date.now();
-      const evList = rawEvents.filter(
+      const filteredEvents = rawEvents.filter(
         (ev) =>
           (!user?._id || String(ev.organizer?._id || ev.organizer) === String(user._id)) &&
           ev.status !== 'completed' &&
           (!ev.endDate || new Date(ev.endDate).getTime() > nowMs)
       );
+      const seenEventKeys = new Set();
+      const evList = filteredEvents.filter((ev) => {
+        const dedupKey = `${String(ev.title || '').trim().toLowerCase()}|${new Date(ev.startDate).getTime()}`;
+        if (seenEventKeys.has(ev._id) || seenEventKeys.has(dedupKey)) return false;
+        seenEventKeys.add(ev._id);
+        seenEventKeys.add(dedupKey);
+        return true;
+      });
       setEvents(evList);
       setAnalytics(anRes);
       setVendors(vdRes.vendors || []);
@@ -605,6 +616,7 @@ export function OrganizerDashboard() {
 
   const handleManualCreate = async (e) => {
     e.preventDefault();
+    if (savingEvent) return;
     if (!newEvent.startDate || !newEvent.endDate) {
       toast('Please set both Event Start Date & Time and Event Close Date & Time.', 'error');
       return;
@@ -638,6 +650,7 @@ export function OrganizerDashboard() {
       publishedIso = pubDate.toISOString();
     }
 
+    setSavingEvent(true);
     try {
       const bodyPayload = {
         title: newEvent.title,
@@ -745,6 +758,8 @@ export function OrganizerDashboard() {
         setEditingEventId(null);
         loadAll();
       }
+    } finally {
+      setSavingEvent(false);
     }
   };
 
@@ -798,6 +813,26 @@ export function OrganizerDashboard() {
 
   const handleCreateRfp = async (e) => {
     e.preventDefault();
+    if (submittingRfp) return;
+    const resolvedCategory =
+      rfpForm.shopCategory === '__custom__'
+        ? String(rfpForm.customShopCategory || '').trim()
+        : String(rfpForm.shopCategory || '').trim();
+    if (!resolvedCategory) {
+      toast('Please enter a custom tender category name.', 'error');
+      return;
+    }
+    const cleanTitle = rfpForm.deliverableTitle.trim().toLowerCase();
+    const duplicateTender = rfps.find(
+      (r) =>
+        String(r.event?._id || r.event) === String(rfpForm.eventId) &&
+        String(r.shopCategory || '').trim().toLowerCase() === resolvedCategory.toLowerCase() &&
+        String(r.deliverableTitle || '').trim().toLowerCase() === cleanTitle
+    );
+    if (duplicateTender) {
+      toast(`Tender "${duplicateTender.deliverableTitle}" (${duplicateTender.boothCode}) is already posted for this event.`, 'info');
+      return;
+    }
     const openAt = rfpForm.proposalOpensAt ? new Date(rfpForm.proposalOpensAt) : new Date();
     const closeAt = rfpForm.proposalDeadline ? new Date(rfpForm.proposalDeadline) : null;
     if (!closeAt || Number.isNaN(openAt.getTime()) || Number.isNaN(closeAt.getTime())) {
@@ -812,11 +847,14 @@ export function OrganizerDashboard() {
       toast('Proposal window closing time must be in the future.', 'error');
       return;
     }
+    setSubmittingRfp(true);
     try {
+      const { customShopCategory: _ignoredCustom, ...restRfp } = rfpForm;
       await apiRequest('/vendors/rfps', {
         method: 'POST',
         body: {
-          ...rfpForm,
+          ...restRfp,
+          shopCategory: resolvedCategory,
           proposalOpensAt: openAt.toISOString(),
           proposalDeadline: closeAt.toISOString()
         }
@@ -825,6 +863,7 @@ export function OrganizerDashboard() {
       setRfpForm((f) => ({
         ...f,
         deliverableTitle: '',
+        customShopCategory: '',
         deliverableNotes: '',
         proposalOpensAt: defaultProposalOpenStr,
         proposalDeadline: defaultProposalCloseStr
@@ -832,6 +871,8 @@ export function OrganizerDashboard() {
       loadAll();
     } catch (err) {
       toast(err.message, 'error');
+    } finally {
+      setSubmittingRfp(false);
     }
   };
 
@@ -2668,11 +2709,32 @@ export function OrganizerDashboard() {
                   events,
                   { className: 'glass-input w-full rounded-xl px-3.5 py-2.5 text-xs' }
                 )}
-                <select value={rfpForm.shopCategory} onChange={(e) => setRfpForm({ ...rfpForm, shopCategory: e.target.value })} className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs">
-                  {['Stage & Acoustic AV Production', 'Catering & Hospitality', 'Security & Crowd Control', 'Badge Printing & Registration', 'Photography & Livestream', 'Booth Fabrication & Signage'].map((cat) => (
+                <select
+                  value={rfpForm.shopCategory}
+                  onChange={(e) => setRfpForm({ ...rfpForm, shopCategory: e.target.value })}
+                  className="glass-input w-full rounded-xl px-3.5 py-2.5 text-xs"
+                >
+                  {[
+                    'Stage & Acoustic AV Production',
+                    'Catering & Hospitality',
+                    'Security & Crowd Control',
+                    'Badge Printing & Registration',
+                    'Photography & Livestream',
+                    'Booth Fabrication & Signage'
+                  ].map((cat) => (
                     <option key={cat} value={cat}>{cat}</option>
                   ))}
+                  <option value="__custom__">+ Custom Tender</option>
                 </select>
+                {rfpForm.shopCategory === '__custom__' && (
+                  <input
+                    required
+                    value={rfpForm.customShopCategory || ''}
+                    onChange={(e) => setRfpForm({ ...rfpForm, customShopCategory: e.target.value })}
+                    placeholder="Enter custom tender category (e.g. Drone Light Show, VIP Fleet)..."
+                    className="glass-input w-full rounded-xl px-3.5 py-2 text-xs"
+                  />
+                )}
                 <input
                   required
                   value={rfpForm.deliverableTitle}
@@ -2722,8 +2784,8 @@ export function OrganizerDashboard() {
                     </div>
                   </div>
                 </div>
-                <NeonButton type="submit" variant="cyan" className="w-full">
-                  Publish Open RFP &amp; Auto-Generate SOW
+                <NeonButton type="submit" variant="cyan" className="w-full" disabled={submittingRfp}>
+                  {submittingRfp ? 'Publishing Open RFP...' : 'Publish Open RFP & Auto-Generate SOW'}
                 </NeonButton>
               </form>
             </GlassCard>
@@ -4121,8 +4183,10 @@ export function OrganizerDashboard() {
             >
               Cancel
             </NeonButton>
-            <NeonButton type="submit" variant="cyan">
-              {editingEventId
+            <NeonButton type="submit" variant="cyan" disabled={savingEvent}>
+              {savingEvent
+                ? 'Saving Event...'
+                : editingEventId
                 ? newEvent.status === 'published'
                   ? 'Save & Publish Now'
                   : 'Save Event Changes'

@@ -363,7 +363,7 @@ export function PartnerPortalPage() {
                   </div>
                   <h3 className="text-base font-bold text-[#18181B] font-display">Vendor Registration</h3>
                   <p className="text-xs text-[#71717A] leading-relaxed">
-                    Book event stalls &amp; food/merchandise counters, bid on Organizer RFPs with SOW contracts, and track escrow vs cleared payouts.
+                    Bid on Organizer RFPs with SOW contracts, accept assigned production work orders, upload milestone proof, and receive direct payouts with ₹0 subscription fees.
                   </p>
                 </button>
               </div>

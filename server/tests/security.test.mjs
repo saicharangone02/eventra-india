@@ -50,6 +50,17 @@ import {
   assertEventOpenForRegistration
 } from '../src/utils/eventLifecycle.js';
 import {
+  toPaise,
+  fromPaise,
+  percentToBps,
+  applyBpsHalfUp,
+  resolveCommissionRulePriority,
+  computeVendorTransactionBreakdown,
+  computeProportionalRefundSplit,
+  sanitizeCardMeta,
+  computeNetLedgerBalances
+} from '../src/utils/vendorFinance.js';
+import {
   generateEmailVerificationToken,
   verifyEmailVerificationToken
 } from '../src/services/tokenService.js';
@@ -691,4 +702,93 @@ test('OTP storage stores plain OTP in local/dev environments and SHA-256 hash in
   assert.equal(prodStored.length, 64, 'Production OTP must be SHA-256 hex digest');
   assert.equal(verifyOtpAgainstStored(otp, prodStored, 'production'), true);
   assert.equal(verifyOtpAgainstStored('999999', prodStored, 'production'), false);
+});
+
+test('vendorFinance handles exact paise arithmetic, commission priority (vendor > event > default), proportional refunds & ledger balance', () => {
+  // 1. Exact minor-unit conversions without floating-point drift (0.1 + 0.2)
+  assert.equal(toPaise(0.1) + toPaise(0.2), 30);
+  assert.equal(fromPaise(199999), 1999.99);
+  assert.equal(percentToBps(4.25), 425);
+  assert.equal(applyBpsHalfUp(1005, 500), 50); // 1005 * 5% = 50.25 -> HALF_UP = 50
+  assert.equal(applyBpsHalfUp(1010, 500), 51); // 1010 * 5% = 50.50 -> HALF_UP = 51
+
+  // 2. Priority resolution: Vendor > Event > Platform Default
+  const pConfig = { vendorCommissionType: 'percentage', vendorFacilitationFeePercent: 4 };
+  const evRule = { _id: 'ev1', scope: 'event', commissionType: 'percentage', percentageRate: 6, percentageBps: 600, isActive: true };
+  const venRule = { _id: 'ven1', scope: 'vendor', commissionType: 'fixed', fixedAmountPaise: 25000, isActive: true };
+
+  assert.equal(resolveCommissionRulePriority({ vendorRule: venRule, eventRule: evRule, platformConfig: pConfig }).scope, 'vendor');
+  assert.equal(resolveCommissionRulePriority({ vendorRule: null, eventRule: evRule, platformConfig: pConfig }).scope, 'event');
+  assert.equal(resolveCommissionRulePriority({ vendorRule: null, eventRule: null, platformConfig: pConfig }).scope, 'platform_default');
+
+  // 3. Exact gross = commission + gateway + vendorNet invariant for both percentage & fixed commission
+  const pctSplit = computeVendorTransactionBreakdown({
+    grossAmountPaise: 123450,
+    rule: resolveCommissionRulePriority({ eventRule: evRule }),
+    gatewayFeePercent: 2,
+    taxRatePercent: 18
+  });
+  assert.equal(pctSplit.commissionAmountPaise + pctSplit.gatewayFeePaise + pctSplit.vendorNetAmountPaise, 123450);
+
+  const fixedSplit = computeVendorTransactionBreakdown({
+    grossAmountPaise: 123450,
+    rule: resolveCommissionRulePriority({ vendorRule: venRule }),
+    gatewayFeePercent: 2,
+    taxRatePercent: 18
+  });
+  assert.equal(fixedSplit.commissionAmountPaise, 25000);
+  assert.equal(fixedSplit.commissionAmountPaise + fixedSplit.gatewayFeePaise + fixedSplit.vendorNetAmountPaise, 123450);
+
+  // 4. Multiple partial refunds reverse 100% of original split with zero 1-paisa drift
+  const txState = {
+    grossAmountPaise: pctSplit.grossAmountPaise,
+    commissionAmountPaise: pctSplit.commissionAmountPaise,
+    gatewayFeePaise: pctSplit.gatewayFeePaise,
+    refundedAmountPaise: 0,
+    reversedCommissionPaise: 0,
+    reversedGatewayFeePaise: 0
+  };
+  const part1 = computeProportionalRefundSplit({ transaction: txState, refundAmountPaise: 40000 });
+  assert.equal(part1.refundType, 'partial');
+  assert.equal(part1.commissionReversedPaise + part1.gatewayFeeAdjustedPaise + part1.vendorNetReversalPaise, 40000);
+
+  const part2 = computeProportionalRefundSplit({
+    transaction: {
+      ...txState,
+      refundedAmountPaise: part1.newCumulativeRefundedPaise,
+      reversedCommissionPaise: part1.commissionReversedPaise,
+      reversedGatewayFeePaise: part1.gatewayFeeAdjustedPaise
+    },
+    refundAmountPaise: 123450 - 40000
+  });
+  assert.equal(part2.isFullyRefunded, true);
+  assert.equal(part1.commissionReversedPaise + part2.commissionReversedPaise, pctSplit.commissionAmountPaise);
+  assert.equal(part1.gatewayFeeAdjustedPaise + part2.gatewayFeeAdjustedPaise, pctSplit.gatewayFeePaise);
+
+  // 5. Card metadata stripping & double-entry ledger balance algebra (capture -> payout -> post-payout refund recoverable debt)
+  assert.deepEqual(sanitizeCardMeta({ cardLast4: '4532-1111-2222-9876', cardBrand: 'Visa' }), {
+    cardLast4: '9876',
+    cardBrand: 'Visa'
+  });
+
+  const ledgerBal = computeNetLedgerBalances([
+    { account: 'PLATFORM_CLEARING', direction: 'DEBIT', amountPaise: 100000, entryType: 'PAYMENT_CAPTURE' },
+    { account: 'PLATFORM_COMMISSION', direction: 'CREDIT', amountPaise: 4000, entryType: 'COMMISSION_CHARGE' },
+    { account: 'GATEWAY_CHARGES', direction: 'CREDIT', amountPaise: 2000, entryType: 'GATEWAY_FEE' },
+    { account: 'VENDOR_AVAILABLE', direction: 'CREDIT', amountPaise: 94000, entryType: 'PAYMENT_CAPTURE' },
+    { account: 'VENDOR_AVAILABLE', direction: 'DEBIT', amountPaise: 94000, entryType: 'PAYOUT_REQUEST' },
+    { account: 'VENDOR_PENDING_PAYOUT', direction: 'CREDIT', amountPaise: 94000, entryType: 'PAYOUT_REQUEST' },
+    { account: 'VENDOR_PENDING_PAYOUT', direction: 'DEBIT', amountPaise: 94000, entryType: 'PAYOUT_SETTLED' },
+    { account: 'VENDOR_PAID_OUT', direction: 'CREDIT', amountPaise: 94000, entryType: 'PAYOUT_SETTLED' },
+    { account: 'REFUND_LIABILITY', direction: 'CREDIT', amountPaise: 50000, entryType: 'REFUND_PRINCIPAL' },
+    { account: 'PLATFORM_COMMISSION', direction: 'DEBIT', amountPaise: 2000, entryType: 'COMMISSION_REVERSAL' },
+    { account: 'GATEWAY_CHARGES', direction: 'DEBIT', amountPaise: 1000, entryType: 'GATEWAY_FEE_ADJUSTMENT' },
+    { account: 'VENDOR_RECOVERABLE', direction: 'DEBIT', amountPaise: 47000, entryType: 'RECOVERABLE_CHARGE' }
+  ]);
+  assert.equal(ledgerBal.grossSalesPaise, 100000);
+  assert.equal(ledgerBal.commissionDeductedPaise, 2000);
+  assert.equal(ledgerBal.completedPayoutPaise, 94000);
+  assert.equal(ledgerBal.availableBalancePaise, 0);
+  assert.equal(ledgerBal.recoverableDebtPaise, 47000);
+  assert.equal(ledgerBal.netEarningsPaise, 47000);
 });
