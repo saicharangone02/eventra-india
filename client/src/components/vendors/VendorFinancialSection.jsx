@@ -199,7 +199,7 @@ export function VendorFinancialSection({ onGoVerification }) {
       )}
 
       {/* KPI Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-3">
+      <div className="grid grid-cols-3 md:grid-cols-4 gap-3">
         <StatCard icon={TrendingUp} label="Gross Sales" value={formatINRPaise(balances.grossSalesPaise)} subtext="Captured volume" accent="cyan" />
         <StatCard icon={Percent} label="Eventra Commission" value={formatINRPaise(balances.commissionDeductedPaise)} subtext="Net of reversals" accent="amber" />
         <StatCard icon={Wallet} label="Net Earnings" value={formatINRPaise(balances.netEarningsPaise)} subtext="Ledger verified" accent="emerald" />

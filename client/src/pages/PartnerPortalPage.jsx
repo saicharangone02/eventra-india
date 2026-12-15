@@ -653,12 +653,12 @@ export function PartnerPortalPage() {
                     <span className="font-bold text-[#18181B]">Subscription Fee</span>
                     <span className="font-mono font-bold text-[#065F46]">₹0 / forever</span>
                   </div>
-                  <div className="flex items-center justify-between">
+                  {/* <div className="flex items-center justify-between">
                     <span className="font-bold text-[#18181B]">Platform Commission</span>
                     <span className="font-mono font-bold text-[#B45309]">
                       {plansData?.vendorFacilitationFeePercent ?? 4}% (Admin-configured)
                     </span>
-                  </div>
+                  </div> */}
                   <p className="text-[11px] text-[#71717A] leading-relaxed pt-1">
                     No monthly or quarterly packages required. Bid freely on Organizer RFPs and accept work orders right after KYC verification.
                   </p>
