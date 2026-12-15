@@ -1,8 +1,8 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
-  ArrowRight, QrCode, Users,
-  ShieldCheck, Armchair, Search, Film, Music4, Cpu, MapPin, Calendar, Ticket, TrendingUp, Bot
+  ArrowRight, QrCode, Users, ShieldCheck, Armchair, Search, Film, Music4, Cpu,
+  MapPin, Calendar, Ticket, TrendingUp, Bot, Sparkles, Compass, BookOpen, CalendarCheck2, Building2, CheckCircle2, Clock
 } from 'lucide-react';
 import { apiRequest } from '../services/api.js';
 import { useAuth } from '../context/AuthContext.jsx';
@@ -10,6 +10,42 @@ import { useSocket } from '../context/SocketContext.jsx';
 import { GlassCard, NeonButton, StatusBadge } from '../components/ui/GlassUI.jsx';
 import { EventCard } from '../components/events/EventCard.jsx';
 import { formatINR, getEventLifecycle } from '../utils/format.js';
+
+const USAGE_GUIDES = {
+  attendee: {
+    label: 'For Guests & Attendees',
+    ctaLabel: 'Browse Live Shows',
+    ctaTo: '/explore',
+    steps: [
+      { num: '01', title: 'Discover Nearby Shows', desc: 'Filter concerts, tech summits & workshops by city or ask AI Concierge.' },
+      { num: '02', title: 'Select Seats (Up to 4)', desc: 'Pick exact rows & seats or tier passes before the 6-hour pre-show cutoff.' },
+      { num: '03', title: 'Razorpay & Instant QR', desc: 'Pay securely in INR and download your verified QR E-Ticket & Invoice PDF.' },
+      { num: '04', title: 'Scan & Vote Live', desc: 'Check in smoothly at the venue gate and vote in real-time showtime polls.' }
+    ]
+  },
+  organizer: {
+    label: 'For Event Organisers',
+    ctaLabel: 'Launch as Organiser',
+    ctaTo: '/partner-program?track=organizer',
+    steps: [
+      { num: '01', title: 'Verify Studio KYC', desc: 'Apply online, verify email OTP & upload PAN/GSTIN to unlock your studio.' },
+      { num: '02', title: 'Design Custom Venues', desc: 'Create Draft/Scheduled/Published shows with custom seat maps & coupons.' },
+      { num: '03', title: 'Assign Ground Staff', desc: 'Invite gate crew by email for camera QR check-ins & box-office cash tracking.' },
+      { num: '04', title: 'Tender RFPs & Escrow', desc: 'Post category tenders with bidding windows and track treasury payouts.' }
+    ]
+  },
+  vendor: {
+    label: 'For Vendors (₹0 Free)',
+    ctaLabel: 'Join Free as Vendor',
+    ctaTo: '/partner-program?track=vendor',
+    steps: [
+      { num: '01', title: '₹0 Joining & KYC', desc: 'Onboard at zero subscription cost; Eventra charges commission only when you earn.' },
+      { num: '02', title: 'Submit Verified Quotes', desc: 'Bid inside open RFP windows and generate clean SOW clauses with AI.' },
+      { num: '03', title: 'Upload Proof & Deliver', desc: 'Coordinate directly with organisers, upload handover proof & complete milestones.' },
+      { num: '04', title: 'Track Ledger & Payouts', desc: 'View exact commission splits, export CSV reports & withdraw to verified bank.' }
+    ]
+  }
+};
 
 export function LandingPage({ onOpenCopilot }) {
   const { user, isAuthenticated } = useAuth();
@@ -19,6 +55,7 @@ export function LandingPage({ onOpenCopilot }) {
   const [spotlightShow, setSpotlightShow] = useState(null);
   const [featuredLoading, setFeaturedLoading] = useState(true);
   const [heroSearch, setHeroSearch] = useState('');
+  const [guideTab, setGuideTab] = useState('attendee');
 
   const loadFeatured = useCallback(() => {
     apiRequest('/events?featured=true')
@@ -72,20 +109,30 @@ export function LandingPage({ onOpenCopilot }) {
 
   const spotlightImg = spotlightShow?.coverImage || '/images/events/ai-summit-bengaluru.jpg';
   const spotlightLifecycle = getEventLifecycle(spotlightShow);
+  const activeGuide = USAGE_GUIDES[guideTab];
 
   return (
-    <div className="space-y-10 sm:space-y-16 pb-10 sm:pb-14 pt-4 sm:pt-8">
-      {/* Clean Hero Section */}
-      <section className="max-w-[1400px] mx-auto px-3 sm:px-6">
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-8 items-center">
+    <div className="space-y-12 sm:space-y-16 pb-12 sm:pb-16 pt-4 sm:pt-8">
+      {/* First-Impression Hero Showcase */}
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6 space-y-8">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-10 items-center">
           <div className="lg:col-span-7 space-y-5 sm:space-y-6">
-            <h1 className="text-[1.9rem] leading-[1.12] sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight font-display text-[#141413]">
+            <div className="flex flex-wrap items-center gap-2">
+              <StatusBadge color="emerald">
+                <Sparkles className="w-3 h-3" /> Welcome to Eventra India
+              </StatusBadge>
+              <span className="text-[11px] font-mono text-[#6B6B73]">
+                Mumbai • Bengaluru • New Delhi • Hyderabad
+              </span>
+            </div>
+
+            <h1 className="text-[2rem] leading-[1.1] sm:text-5xl lg:text-[3.5rem] font-extrabold tracking-tight font-display text-[#141413]">
               India&apos;s Premier Stage for{' '}
-              <span className="brand-gradient-text">Concerts, Summits &amp; Live Experiences.</span>
+              <span className="brand-gradient-text">Live Shows, Summits &amp; Venue Operations.</span>
             </h1>
 
             <p className="text-sm sm:text-lg text-[#6B6B73] leading-relaxed max-w-2xl">
-              Reserve handpicked arena seats, executive summit passes, and bespoke cultural evenings across India&apos;s finest auditoriums and convention venues.
+              Book verified arena seats and summit passes in seconds, or run complete in-person events with custom seating, ground staff QR gates, and zero-subscription vendor tendering.
             </p>
 
             <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2.5 sm:gap-3">
@@ -95,6 +142,11 @@ export function LandingPage({ onOpenCopilot }) {
                 </NeonButton>
               </Link>
               <div className="grid grid-cols-2 sm:flex gap-2.5 sm:gap-3">
+                <Link to="/guide" className="w-full sm:w-auto">
+                  <NeonButton variant="emerald" size="lg" className="w-full sm:w-auto">
+                    <BookOpen className="w-4 h-4" /> How to Use
+                  </NeonButton>
+                </Link>
                 <Link to={isAuthenticated ? '/dashboard' : '/auth'} className="w-full sm:w-auto">
                   <NeonButton variant="glass" size="lg" className="w-full sm:w-auto">
                     {isAuthenticated
@@ -104,8 +156,8 @@ export function LandingPage({ onOpenCopilot }) {
                       : 'Sign In'}
                   </NeonButton>
                 </Link>
-                <NeonButton variant="glass" size="lg" onClick={onOpenCopilot} className="w-full sm:w-auto">
-                  <Bot className="w-4 h-4 text-[#D97706]" /> Concierge
+                <NeonButton variant="glass" size="lg" onClick={onOpenCopilot} className="col-span-2 sm:col-span-1 w-full sm:w-auto">
+                  <Bot className="w-4 h-4 text-[#D97706]" /> AI Concierge
                 </NeonButton>
               </div>
             </div>
@@ -114,7 +166,10 @@ export function LandingPage({ onOpenCopilot }) {
             <GlassCard className="p-3.5 sm:p-5 space-y-3 border-[#E2DDD2]">
               <div className="flex items-center justify-between text-xs">
                 <span className="font-semibold text-[#141413] flex items-center gap-1.5">
-                  <Search className="w-3.5 h-3.5 text-[#065F46]" /> Find Your Next Live Experience
+                  <Search className="w-3.5 h-3.5 text-[#065F46]" /> Find Your Next In-Person Experience
+                </span>
+                <span className="hidden sm:inline text-[11px] font-mono text-[#71717A]">
+                  Bookings close 6h before showtime
                 </span>
               </div>
               <form onSubmit={handleHeroSearch} className="flex flex-col sm:flex-row gap-2.5">
@@ -160,7 +215,7 @@ export function LandingPage({ onOpenCopilot }) {
           {/* Right: Live Featured Ticket-Stub Spotlight Card */}
           <div className="lg:col-span-5">
             {featuredLoading ? (
-              <div className="bg-white border border-[#E4E4E7] rounded-3xl h-[380px] animate-pulse" />
+              <div className="bg-white border border-[#E4E4E7] rounded-3xl h-[390px] animate-pulse" />
             ) : spotlightShow ? (
               <GlassCard className="overflow-hidden glass-elevated rounded-3xl">
                 <div className="relative h-52 sm:h-64 overflow-hidden border-b border-[#E4E4E7] bg-[#EFECE4]">
@@ -173,8 +228,18 @@ export function LandingPage({ onOpenCopilot }) {
                   />
                   <div className="absolute inset-0 bg-gradient-to-t from-[#18181B]/85 via-[#18181B]/25 to-transparent" />
                   <div className="absolute top-3.5 right-3.5 flex items-center justify-end">
-                    <StatusBadge color={spotlightLifecycle.isLive ? 'rose' : 'emerald'}>
-                      {spotlightLifecycle.isLive ? 'Live Now • Reg. Closed' : 'Registrations Open'}
+                    <StatusBadge
+                      color={
+                        spotlightLifecycle.isLive || spotlightLifecycle.phase === 'cutoff'
+                          ? 'rose'
+                          : 'emerald'
+                      }
+                    >
+                      {spotlightLifecycle.isLive
+                        ? 'Live Now • Reg. Closed'
+                        : spotlightLifecycle.phase === 'cutoff'
+                          ? 'Booking Closed (6h Cutoff)'
+                          : 'Registrations Open'}
                     </StatusBadge>
                   </div>
                   <div className="absolute bottom-3.5 left-4 right-4 space-y-1">
@@ -249,6 +314,96 @@ export function LandingPage({ onOpenCopilot }) {
             )}
           </div>
         </div>
+
+        {/* Platform Trust & Quick Highlights Bar */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+          {[
+            { icon: QrCode, title: 'HMAC-Signed QR Passes', sub: 'Tamper-proof instant E-Ticket & Invoice PDF' },
+            { icon: Clock, title: '6-Hour Booking Cutoff', sub: 'Transparent locks before scheduled showtime' },
+            { icon: ShieldCheck, title: 'KYC & Role Isolation', sub: 'Verified organisers, venues & private crew portals' },
+            { icon: CheckCircle2, title: '₹0 Vendor Onboarding', sub: 'Commission applies only on completed sales' }
+          ].map((item) => (
+            <GlassCard key={item.title} className="p-4 flex items-start gap-3 bg-white/80">
+              <div className="w-9 h-9 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] flex items-center justify-center text-[#065F46] shrink-0">
+                <item.icon className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <p className="text-xs sm:text-sm font-bold text-[#141413] font-display">{item.title}</p>
+                <p className="text-[11px] text-[#6B6B73] mt-0.5 leading-snug">{item.sub}</p>
+              </div>
+            </GlassCard>
+          ))}
+        </div>
+      </section>
+
+      {/* Interactive Welcome User Guide ("How to Use Eventra") */}
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6 space-y-5">
+        <div className="flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <p className="text-xs font-mono uppercase tracking-widest text-[#B45309] font-semibold">
+              First-Time Visitor Guide
+            </p>
+            <h2 className="text-xl sm:text-3xl font-bold text-[#141413] font-display mt-1">
+              How Eventra Works — Quick Start by Role
+            </h2>
+          </div>
+
+          <div className="grid grid-cols-3 p-1 rounded-2xl bg-[#FAF9F6] border border-[#E4E4E7] gap-1 w-full md:w-auto">
+            {[
+              { id: 'attendee', label: 'Guests', icon: Compass },
+              { id: 'organizer', label: 'Organisers', icon: CalendarCheck2 },
+              { id: 'vendor', label: 'Vendors', icon: Building2 }
+            ].map((item) => {
+              const Icon = item.icon;
+              const active = guideTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setGuideTab(item.id)}
+                  className={`px-3 sm:px-4 py-2 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                    active ? 'bg-[#065F46] text-white' : 'text-[#71717A] hover:text-[#18181B]'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <GlassCard className="p-5 sm:p-7 space-y-5 bg-gradient-to-br from-white to-[#FAF8F4]">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <StatusBadge color={guideTab === 'vendor' ? 'amber' : guideTab === 'organizer' ? 'cyan' : 'emerald'}>
+              {activeGuide.label}
+            </StatusBadge>
+            <div className="flex flex-wrap gap-2">
+              <Link to="/guide">
+                <NeonButton variant="glass" size="sm">
+                  <BookOpen className="w-3.5 h-3.5" /> Read Full Guide
+                </NeonButton>
+              </Link>
+              <Link to={activeGuide.ctaTo}>
+                <NeonButton variant="emerald" size="sm">
+                  {activeGuide.ctaLabel} <ArrowRight className="w-3.5 h-3.5" />
+                </NeonButton>
+              </Link>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {activeGuide.steps.map((step) => (
+              <div key={step.num} className="p-4 rounded-2xl bg-white border border-[#E4E4E7] space-y-2">
+                <span className="inline-block font-mono text-[11px] font-bold px-2 py-0.5 rounded-md bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">
+                  STEP {step.num}
+                </span>
+                <h3 className="font-bold text-sm text-[#141413] font-display">{step.title}</h3>
+                <p className="text-xs text-[#6B6B73] leading-relaxed">{step.desc}</p>
+              </div>
+            ))}
+          </div>
+        </GlassCard>
       </section>
 
       {/* City Editions */}
@@ -364,6 +519,38 @@ export function LandingPage({ onOpenCopilot }) {
             </p>
           </GlassCard>
         </div>
+      </section>
+
+      {/* Bottom Onboarding & Partner Invitation */}
+      <section className="max-w-[1400px] mx-auto px-3 sm:px-6">
+        <GlassCard className="p-6 sm:p-10 bg-gradient-to-br from-[#ECFDF5]/80 to-[#FAF8F4] border-[#A7F3D0] flex flex-col lg:flex-row lg:items-center justify-between gap-6">
+          <div className="space-y-2 max-w-2xl">
+            <StatusBadge color="emerald">Ready to Experience Live India?</StatusBadge>
+            <h2 className="text-2xl sm:text-3xl font-extrabold text-[#141413] font-display">
+              Book Your Seat, Host an Event, or Join Free as a Vendor Partner
+            </h2>
+            <p className="text-xs sm:text-sm text-[#52525B] leading-relaxed">
+              Create an attendee pass account in seconds, explore the step-by-step platform guide, or apply to host live events and win tenders at ₹0 vendor registration fees.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-3 shrink-0">
+            <Link to="/explore">
+              <NeonButton variant="emerald" size="md">
+                Explore Live Events <ArrowRight className="w-4 h-4" />
+              </NeonButton>
+            </Link>
+            <Link to="/guide">
+              <NeonButton variant="glass" size="md">
+                <BookOpen className="w-4 h-4" /> User Guide
+              </NeonButton>
+            </Link>
+            <Link to="/partner-program">
+              <NeonButton variant="amber" size="md">
+                Partner With Eventra
+              </NeonButton>
+            </Link>
+          </div>
+        </GlassCard>
       </section>
     </div>
   );

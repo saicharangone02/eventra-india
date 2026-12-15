@@ -17,6 +17,7 @@ import { signQrPayload, verifyQrPayload } from '../src/services/qrService.js';
 import { validateAndDecodeUpload } from '../src/services/documentStorageService.js';
 import { errorHandler } from '../src/middleware/errorHandler.js';
 import { sendGroundStaffWelcomeEmail, buildGroundStaffWelcomeEmail } from '../src/services/emailService.js';
+import { resolveClientBaseUrl } from '../src/config/env.js';
 import { copilotChat } from '../src/services/aiService.js';
 import {
   getProposalWindowState,
@@ -201,6 +202,57 @@ test('sendGroundStaffWelcomeEmail renders clean template safely escaping HTML in
     const res = await sendGroundStaffWelcomeEmail(params);
     assert.equal(res.sent, true);
     assert.equal(res.mode, 'local_preview');
+
+    // Live Vercel origin resolution & staff invitation link formatting
+    assert.equal(
+      resolveClientBaseUrl({ headers: { origin: 'https://eventra-india-six.vercel.app' } }),
+      'https://eventra-india-six.vercel.app'
+    );
+    const prevVercel = process.env.VERCEL;
+    const prevNodeEnv = process.env.NODE_ENV;
+    const prevClientUrl = process.env.CLIENT_URL;
+    const prevLiveClientUrl = process.env.LIVE_CLIENT_URL;
+    const prevVercelProd = process.env.VERCEL_PROJECT_PRODUCTION_URL;
+    const prevVercelUrl = process.env.VERCEL_URL;
+    try {
+      process.env.NODE_ENV = 'development';
+      delete process.env.VERCEL;
+      process.env.CLIENT_URL = 'http://localhost:5173';
+      delete process.env.LIVE_CLIENT_URL;
+      delete process.env.VERCEL_PROJECT_PRODUCTION_URL;
+      delete process.env.VERCEL_URL;
+      assert.equal(
+        resolveClientBaseUrl({ headers: { origin: 'http://localhost:5173', host: 'localhost:5050' } }),
+        'https://eventra-india-six.vercel.app'
+      );
+      const devBuilt = buildGroundStaffWelcomeEmail(params);
+      assert.ok(devBuilt.html.includes('https://eventra-india-six.vercel.app/staff-portal/login'));
+      assert.ok(
+        devBuilt.html.includes(
+          'https://eventra-india-six.vercel.app/staff-portal/activate?token=secure_invite_token_xyz_123456'
+        )
+      );
+      assert.ok(!devBuilt.html.includes('localhost'));
+    } finally {
+      if (prevVercel === undefined) delete process.env.VERCEL; else process.env.VERCEL = prevVercel;
+      if (prevNodeEnv === undefined) delete process.env.NODE_ENV; else process.env.NODE_ENV = prevNodeEnv;
+      if (prevClientUrl === undefined) delete process.env.CLIENT_URL; else process.env.CLIENT_URL = prevClientUrl;
+      if (prevLiveClientUrl === undefined) delete process.env.LIVE_CLIENT_URL; else process.env.LIVE_CLIENT_URL = prevLiveClientUrl;
+      if (prevVercelProd === undefined) delete process.env.VERCEL_PROJECT_PRODUCTION_URL; else process.env.VERCEL_PROJECT_PRODUCTION_URL = prevVercelProd;
+      if (prevVercelUrl === undefined) delete process.env.VERCEL_URL; else process.env.VERCEL_URL = prevVercelUrl;
+    }
+
+    const liveBuilt = buildGroundStaffWelcomeEmail({
+      ...params,
+      clientBaseUrl: 'https://eventra-india-six.vercel.app'
+    });
+    assert.ok(liveBuilt.html.includes('https://eventra-india-six.vercel.app/staff-portal/login'));
+    assert.ok(
+      liveBuilt.html.includes(
+        'https://eventra-india-six.vercel.app/staff-portal/activate?token=secure_invite_token_xyz_123456'
+      )
+    );
+    assert.ok(!liveBuilt.html.includes('localhost'));
   } finally {
     console.log = prevLogs;
     process.env.NODE_ENV = prevEnv;

@@ -9,6 +9,7 @@ import { Notification } from '../models/Notification.js';
 import { AuditLog } from '../models/AuditLog.js';
 import { getSingletonConfig } from '../models/PlatformConfig.js';
 import { ROLES } from '../constants/roles.js';
+import { resolveClientBaseUrl } from '../config/env.js';
 import { createTicketCode, signQrPayload, generateQrDataUrl } from '../services/qrService.js';
 import { sendGroundStaffWelcomeEmail, sendTicketConfirmationEmail } from '../services/emailService.js';
 import { ApiError, asyncHandler } from '../middleware/errorHandler.js';
@@ -112,6 +113,10 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
     ) {
       throw new ApiError(403, 'You can only assign ground staff from your own organization roster.');
     }
+    if (staffUser.status === 'suspended') {
+      staffUser.status = 'active';
+      await staffUser.save();
+    }
   } else {
     if (!name || !email) {
       throw new ApiError(400, 'Staff name and email are required to create and invite ground staff.');
@@ -132,6 +137,10 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
       const dupAssignment = await StaffAssignment.exists({ event: event._id, staffUser: staffUser._id });
       if (dupAssignment) {
         throw new ApiError(409, `A Ground Staff assignment already exists for ${cleanEmail} on this event.`);
+      }
+      if (staffUser.status === 'suspended') {
+        staffUser.status = 'active';
+        await staffUser.save();
       }
     } else {
       isNewAccount = true;
@@ -166,6 +175,7 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
     }
   }
 
+  const clientBaseUrl = resolveClientBaseUrl(req);
   const needsActivation = staffUser.staffActivated === false;
   const invitePair = needsActivation ? createInviteTokenPair() : null;
 
@@ -189,7 +199,7 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
       existingAssignment.invitationStatus = 'accepted';
     }
 
-    let emailDelivery = { sent: false, mode: 'skipped' };
+    let emailDelivery = { sent: false, mode: 'skipped', loginUrl: `${clientBaseUrl}/staff-portal/login` };
     if (sendEmailNow) {
       emailDelivery = await sendGroundStaffWelcomeEmail({
         to: staffUser.email,
@@ -206,8 +216,10 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
         permissions: resolvedPermissions,
         counterNotes: existingAssignment.counterNotes,
         inviteToken: invitePair?.rawToken || '',
-        isNewAccount
+        isNewAccount,
+        clientBaseUrl
       });
+      emailDelivery.loginUrl = `${clientBaseUrl}/staff-portal/login`;
       if (emailDelivery.sent) {
         existingAssignment.lastCredentialsEmailedAt = new Date();
       }
@@ -247,7 +259,7 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
     link: '/staff/dashboard'
   });
 
-  let emailDelivery = { sent: false, mode: 'skipped' };
+  let emailDelivery = { sent: false, mode: 'skipped', loginUrl: `${clientBaseUrl}/staff-portal/login` };
   if (sendEmailNow) {
     emailDelivery = await sendGroundStaffWelcomeEmail({
       to: staffUser.email,
@@ -264,8 +276,10 @@ export const assignOrCreateStaff = asyncHandler(async (req, res) => {
       permissions: resolvedPermissions,
       counterNotes: String(counterNotes || '').trim(),
       inviteToken: invitePair?.rawToken || '',
-      isNewAccount
+      isNewAccount,
+      clientBaseUrl
     });
+    emailDelivery.loginUrl = `${clientBaseUrl}/staff-portal/login`;
     if (emailDelivery.sent) {
       assignment.lastCredentialsEmailedAt = new Date();
       await assignment.save();
@@ -303,27 +317,36 @@ export const sendStaffCredentialsEmail = asyncHandler(async (req, res) => {
   if (!isOrg && req.user.role !== ROLES.SUPER_ADMIN) {
     throw new ApiError(403, 'You can only resend invitations to your own assigned ground staff.');
   }
-  if (assignment.status === 'revoked') {
-    throw new ApiError(400, 'Cannot invite revoked staff. Reactivate the assignment first.');
+  if (['revoked', 'inactive'].includes(assignment.status)) {
+    throw new ApiError(400, 'Cannot invite revoked or inactive staff. Reactivate the assignment first.');
   }
 
   const staffUser = await User.findById(assignment.staffUser._id).select('+password +refreshTokens');
   if (!staffUser) throw new ApiError(404, 'Ground staff user account not found.');
 
   let invitePair = null;
+  let staffUserDirty = false;
+  if (staffUser.status === 'suspended') {
+    staffUser.status = 'active';
+    staffUserDirty = true;
+  }
   if (resetPassword || staffUser.staffActivated === false) {
     invitePair = createInviteTokenPair();
     staffUser.staffActivated = false;
     staffUser.tokenVersion = Number(staffUser.tokenVersion || 0) + 1;
     staffUser.refreshTokens = [];
-    await staffUser.save();
+    staffUserDirty = true;
 
     assignment.invitationStatus = 'pending';
     assignment.inviteTokenHash = invitePair.tokenHash;
     assignment.inviteTokenExpiresAt = invitePair.expiresAt;
     assignment.invitedAt = new Date();
   }
+  if (staffUserDirty) {
+    await staffUser.save();
+  }
 
+  const clientBaseUrl = resolveClientBaseUrl(req);
   const emailDelivery = await sendGroundStaffWelcomeEmail({
     to: staffUser.email,
     name: staffUser.name,
@@ -342,7 +365,8 @@ export const sendStaffCredentialsEmail = asyncHandler(async (req, res) => {
     counterNotes: assignment.counterNotes,
     customMessage: String(customMessage || '').trim(),
     inviteToken: invitePair?.rawToken || '',
-    isNewAccount: Boolean(invitePair)
+    isNewAccount: Boolean(invitePair),
+    clientBaseUrl
   });
 
   if (!emailDelivery.sent) {
@@ -380,7 +404,8 @@ export const sendStaffCredentialsEmail = asyncHandler(async (req, res) => {
     emailDelivery: {
       sent: emailDelivery.sent,
       mode: emailDelivery.mode,
-      recipient: staffUser.email
+      recipient: staffUser.email,
+      loginUrl: `${clientBaseUrl}/staff-portal/login`
     }
   });
 });

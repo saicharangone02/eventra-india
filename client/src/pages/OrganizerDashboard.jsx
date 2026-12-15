@@ -1081,12 +1081,19 @@ export function OrganizerDashboard() {
             };
 
       const res = await apiRequest('/staff/assign', { method: 'POST', body: payload });
-      toast(
-        res.emailSent
-          ? 'Ground staff invited & secure activation link sent via email!'
-          : 'Ground staff assigned to event roster. Send invitation anytime.',
-        'success'
-      );
+      if (payload.sendEmailNow && !res.emailSent) {
+        toast(
+          `Staff saved to roster, but invitation email failed: ${res.emailDelivery?.error || 'SMTP delivery failed'}. Use Resend Invite to retry.`,
+          'error'
+        );
+      } else {
+        toast(
+          res.emailSent
+            ? 'Ground staff invited & secure activation link sent via email!'
+            : 'Ground staff assigned to event roster. Send invitation anytime.',
+          'success'
+        );
+      }
       setStaffModalOpen(false);
       setStaffForm((f) => ({
         ...f,
@@ -1116,7 +1123,8 @@ export function OrganizerDashboard() {
       setLastMailedResult({
         staffName: mailStaffTarget.staffUser?.name,
         email: res.emailDelivery?.recipient || mailStaffTarget.staffUser?.email,
-        mode: res.emailDelivery?.mode
+        mode: res.emailDelivery?.mode,
+        loginUrl: res.emailDelivery?.loginUrl || 'https://eventra-india-six.vercel.app/staff-portal/login'
       });
       toast(
         `Ground staff invitation & private portal link emailed to ${mailStaffTarget.staffUser?.email}!`,
@@ -2533,7 +2541,11 @@ export function OrganizerDashboard() {
                     Secure Staff Invitation Sent to {lastMailedResult.staffName} ({lastMailedResult.email})
                   </p>
                   <p className="text-[#18181B]">
-                    Dedicated Private Staff Portal: <span className="font-mono text-[#065F46]">{window.location.origin}/staff-portal/login</span> • Staff will set their own password using the single-use activation link.
+                    Dedicated Private Staff Portal:{' '}
+                    <span className="font-mono text-[#065F46]">
+                      {lastMailedResult.loginUrl || 'https://eventra-india-six.vercel.app/staff-portal/login'}
+                    </span>{' '}
+                    • Staff will set their own password using the single-use activation link.
                   </p>
                 </div>
                 <button
@@ -4432,7 +4444,12 @@ export function OrganizerDashboard() {
               </div>
               <p className="font-mono text-[#71717A]">Recipient Email: <span className="text-[#18181B]">{mailStaffTarget.staffUser?.email}</span></p>
               <p className="text-[#71717A]">{mailStaffTarget.event?.title} • {mailStaffTarget.assignedGate}</p>
-              <p className="font-mono text-[#065F46]">Private Login URL: {window.location.origin}/staff-portal/login</p>
+              <p className="font-mono text-[#065F46]">
+                Private Login URL:{' '}
+                {/^(localhost|127\.0\.0\.1)$/i.test(window.location.hostname)
+                  ? 'https://eventra-india-six.vercel.app/staff-portal/login'
+                  : `${window.location.origin}/staff-portal/login`}
+              </p>
             </div>
 
             <div className="p-3 rounded-xl bg-[#ECFDF5] border border-[#A7F3D0] text-[#065F46]">

@@ -25,6 +25,8 @@ export function StaffActivatePage() {
   const [loading, setLoading] = useState(true);
   const [invite, setInvite] = useState(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const [staffName, setStaffName] = useState('');
+  const [staffPhone, setStaffPhone] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
@@ -43,6 +45,8 @@ export function StaffActivatePage() {
         const res = await apiRequest(`/auth/staff/invite/${encodeURIComponent(token)}`);
         if (!cancelled) {
           setInvite(res.invite || null);
+          setStaffName(res.invite?.staffName || '');
+          setStaffPhone(res.invite?.staffPhone || '');
         }
       } catch (err) {
         if (!cancelled) {
@@ -60,6 +64,10 @@ export function StaffActivatePage() {
 
   const handleActivate = async (e) => {
     e.preventDefault();
+    if (!staffName.trim()) {
+      toast('Please enter your full name to complete registration.', 'error');
+      return;
+    }
     if (password.length < 6) {
       toast('Password must be at least 6 characters long.', 'error');
       return;
@@ -73,7 +81,12 @@ export function StaffActivatePage() {
     try {
       const res = await apiRequest('/auth/staff/activate', {
         method: 'POST',
-        body: { token, password }
+        body: {
+          token,
+          name: staffName.trim(),
+          phone: staffPhone.trim(),
+          password
+        }
       });
       setActivatedEmail(res.email || invite?.staffEmail || '');
       toast(res.message || 'Account activated! Please sign in at Ground Staff Portal.', 'success');
@@ -128,7 +141,12 @@ export function StaffActivatePage() {
                 Password set for <strong className="text-[#141413]">{activatedEmail}</strong>. Sign in via the private Ground Staff Login portal to start operations.
               </p>
             </div>
-            <NeonButton variant="cyan" size="lg" className="w-full" onClick={() => navigate('/staff-portal/login')}>
+            <NeonButton
+              variant="cyan"
+              size="lg"
+              className="w-full"
+              onClick={() => navigate('/staff-portal/login', { state: { prefillEmail: activatedEmail } })}
+            >
               Continue to Ground Staff Login <ArrowRight className="w-4 h-4" />
             </NeonButton>
           </div>
@@ -171,6 +189,28 @@ export function StaffActivatePage() {
             </div>
 
             <form onSubmit={handleActivate} className="space-y-4">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="text-xs font-semibold text-[#141413] block mb-1.5">Full Name *</label>
+                  <input
+                    required
+                    value={staffName}
+                    onChange={(e) => setStaffName(e.target.value)}
+                    placeholder="Your full name"
+                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-semibold text-[#141413] block mb-1.5">Mobile Phone (+91)</label>
+                  <input
+                    value={staffPhone}
+                    onChange={(e) => setStaffPhone(e.target.value)}
+                    placeholder="+91 98200 11223"
+                    className="glass-input w-full rounded-xl px-3.5 py-2.5 text-sm font-mono"
+                  />
+                </div>
+              </div>
+
               <div>
                 <label className="text-xs font-semibold text-[#141413] block mb-1.5">Create Password (min. 6 characters)</label>
                 <PasswordInput

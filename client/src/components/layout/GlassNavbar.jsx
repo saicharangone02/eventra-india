@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { Link, NavLink, useNavigate, useLocation } from 'react-router-dom';
 import {
   Bell, Compass, LayoutDashboard, UserCircle, LogOut,
-  Menu, X, Sparkles, Search, Home, Sun, Moon, CheckCheck, CalendarCheck2, Building2, Mail
+  Menu, X, Sparkles, Search, Home, Sun, Moon, CheckCheck, CalendarCheck2, Building2, Mail, BookOpen
 } from 'lucide-react';
 import { useAuth, getRoleDashboardPath } from '../../context/AuthContext.jsx';
 import { useTheme } from '../../context/ThemeContext.jsx';
@@ -298,6 +298,9 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
                   <NavLink to="/explore" onClick={() => setMenuOpen(false)} className={navLinkClass}>
                     <Compass className="w-4 h-4" /> Shows &amp; Events
                   </NavLink>
+                  <NavLink to="/guide" onClick={() => setMenuOpen(false)} className={navLinkClass}>
+                    <BookOpen className="w-4 h-4 text-[#065F46]" /> How It Works / Guide
+                  </NavLink>
                   <NavLink to="/contact" onClick={() => setMenuOpen(false)} className={navLinkClass}>
                     <Mail className="w-4 h-4 text-[#065F46]" /> Contact Us
                   </NavLink>
@@ -405,7 +408,7 @@ export function GlassNavbar({ onOpenCopilot, onOpenPalette }) {
           </>
         ) : (
           <>
-            <NavLink to="/partners" className={bottomNavClass}>
+            <NavLink to="/partner-program" className={bottomNavClass}>
               <Sparkles className="w-5 h-5" />
               <span>Partners</span>
             </NavLink>

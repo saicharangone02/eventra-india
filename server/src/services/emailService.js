@@ -1,5 +1,5 @@
 import nodemailer from 'nodemailer';
-import { env } from '../config/env.js';
+import { env, resolveClientBaseUrl } from '../config/env.js';
 
 let cachedSmtpTransporter = null;
 let cachedPreviewTransporter = null;
@@ -39,10 +39,10 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
-function wrapBrandEmailTemplate({ badge = 'Eventra Notification', heading, bodyHtml }) {
+function wrapBrandEmailTemplate({ badge = 'Eventra Notification', heading, bodyHtml, clientBaseUrl = '' }) {
   const safeBadge = escapeHtml(badge);
   const safeHeading = escapeHtml(heading);
-  const portalUrl = escapeHtml(env.clientUrl || 'http://localhost:5173');
+  const portalUrl = escapeHtml((clientBaseUrl || resolveClientBaseUrl()).replace(/\/$/, ''));
   return `
 <!doctype html>
 <html lang="en">
@@ -272,9 +272,10 @@ export function buildGroundStaffWelcomeEmail({
   counterNotes = '',
   customMessage = '',
   inviteToken = '',
-  isNewAccount = true
+  isNewAccount = true,
+  clientBaseUrl = ''
 }) {
-  const baseUrl = String(env.clientUrl).replace(/\/$/, '');
+  const baseUrl = String(clientBaseUrl || resolveClientBaseUrl()).replace(/\/$/, '');
   const loginUrl = `${baseUrl}/staff-portal/login`;
   const activationUrl = inviteToken ? `${baseUrl}/staff-portal/activate?token=${encodeURIComponent(inviteToken)}` : '';
   const workspaceUrl = `${baseUrl}/staff/dashboard`;
@@ -337,6 +338,7 @@ export function buildGroundStaffWelcomeEmail({
   const html = wrapBrandEmailTemplate({
     badge: isNewAccount ? 'Ground Staff Invitation' : 'Staff Shift & Portal Access',
     heading: hasActivationLink ? 'Activate Your Ground Staff Account' : `Event Duty Assignment: ${eventTitle}`,
+    clientBaseUrl: baseUrl,
     bodyHtml: `
       <p style="margin:0 0 12px;font-size:14px;line-height:1.6;color:#18181B;">Hi <strong>${safeName}</strong>,</p>
       <p style="margin:0 0 20px;font-size:14px;line-height:1.6;color:#52525B;">

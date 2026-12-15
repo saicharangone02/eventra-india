@@ -894,13 +894,27 @@ export const resetPassword = asyncHandler(async (req, res) => {
     throw new ApiError(400, 'New password must be different from your current password.');
   }
 
+  const wasPendingStaff = user.role === ROLES.STAFF && user.staffActivated === false;
   user.password = newPassword;
+  if (wasPendingStaff) {
+    user.staffActivated = true;
+  }
   user.tokenVersion = Number(user.tokenVersion || 0) + 1;
   user.resetPasswordOtpHash = undefined;
   user.resetPasswordOtpExpires = undefined;
   user.resetPasswordOtpAttempts = 0;
   user.refreshTokens = [];
   await user.save();
+
+  if (wasPendingStaff) {
+    await StaffAssignment.updateMany(
+      { staffUser: user._id, invitationStatus: 'pending' },
+      {
+        $set: { invitationStatus: 'accepted', activatedAt: new Date(), inviteTokenHash: '' },
+        $unset: { inviteTokenExpiresAt: 1 }
+      }
+    );
+  }
 
   sendPasswordResetSuccessEmail({ to: user.email, name: user.name }).catch(() => {});
 
@@ -1031,15 +1045,19 @@ export const getStaffInviteInfo = asyncHandler(async (req, res) => {
   const tokenHash = crypto.createHash('sha256').update(rawToken).digest('hex');
   const assignment = await StaffAssignment.findOne({ inviteTokenHash: tokenHash })
     .select('+inviteTokenExpiresAt')
-    .populate('staffUser', 'name email status staffActivated')
+    .populate('staffUser', 'name email phone status staffActivated')
     .populate('organizer', 'name organization')
     .populate('event', 'title startDate venue');
 
   if (!assignment || !assignment.staffUser) {
     throw new ApiError(404, 'Invitation link is invalid or has already been used.');
   }
-  if (assignment.status === 'revoked' || assignment.invitationStatus === 'revoked' || assignment.staffUser.status === 'suspended') {
-    throw new ApiError(403, 'This staff invitation has been revoked by the organiser.');
+  if (
+    ['revoked', 'inactive'].includes(assignment.status) ||
+    assignment.invitationStatus === 'revoked' ||
+    assignment.staffUser.status === 'suspended'
+  ) {
+    throw new ApiError(403, 'This staff invitation has been deactivated or revoked by the organiser.');
   }
   if (!assignment.inviteTokenExpiresAt || assignment.inviteTokenExpiresAt.getTime() < Date.now()) {
     throw new ApiError(400, 'This staff invitation link has expired. Ask your organiser to resend an invitation.');
@@ -1050,6 +1068,7 @@ export const getStaffInviteInfo = asyncHandler(async (req, res) => {
     invite: {
       staffName: assignment.staffUser.name,
       staffEmail: assignment.staffUser.email,
+      staffPhone: assignment.staffUser.phone || '',
       organizerName: assignment.organizer?.organization || assignment.organizer?.name || 'Organiser',
       eventTitle: assignment.event?.title || 'Event Desk',
       assignedGate: assignment.assignedGate,
@@ -1063,6 +1082,8 @@ export const getStaffInviteInfo = asyncHandler(async (req, res) => {
 export const activateStaffInvite = asyncHandler(async (req, res) => {
   const rawToken = String(req.body?.token || '').trim();
   const password = String(req.body?.password || '');
+  const updatedName = String(req.body?.name || '').trim();
+  const updatedPhone = String(req.body?.phone || '').trim();
   if (!rawToken || rawToken.length < 16) {
     throw new ApiError(400, 'Valid invitation token is required.');
   }
@@ -1077,8 +1098,8 @@ export const activateStaffInvite = asyncHandler(async (req, res) => {
   if (!assignment) {
     throw new ApiError(400, 'Invitation link is invalid or has already been used.');
   }
-  if (assignment.status === 'revoked' || assignment.invitationStatus === 'revoked') {
-    throw new ApiError(403, 'This staff invitation was revoked by the organiser.');
+  if (['revoked', 'inactive'].includes(assignment.status) || assignment.invitationStatus === 'revoked') {
+    throw new ApiError(403, 'This staff invitation was deactivated or revoked by the organiser.');
   }
   if (!assignment.inviteTokenExpiresAt || assignment.inviteTokenExpiresAt.getTime() < Date.now()) {
     throw new ApiError(400, 'This staff invitation link has expired. Request a new invitation from your organiser.');
@@ -1093,6 +1114,8 @@ export const activateStaffInvite = asyncHandler(async (req, res) => {
   }
 
   const now = new Date();
+  if (updatedName) staffUser.name = updatedName.slice(0, 80);
+  if (updatedPhone) staffUser.phone = updatedPhone.slice(0, 25);
   staffUser.password = password;
   staffUser.staffActivated = true;
   staffUser.tokenVersion = Number(staffUser.tokenVersion || 0) + 1;
@@ -1104,6 +1127,14 @@ export const activateStaffInvite = asyncHandler(async (req, res) => {
   assignment.inviteTokenHash = '';
   assignment.inviteTokenExpiresAt = undefined;
   await assignment.save();
+
+  await StaffAssignment.updateMany(
+    { staffUser: staffUser._id, _id: { $ne: assignment._id }, invitationStatus: 'pending' },
+    {
+      $set: { invitationStatus: 'accepted', activatedAt: now, inviteTokenHash: '' },
+      $unset: { inviteTokenExpiresAt: 1 }
+    }
+  );
 
   await AuditLog.create({
     actor: staffUser._id,

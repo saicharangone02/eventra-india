@@ -7,6 +7,8 @@ const __dirname = path.dirname(__filename);
 
 dotenv.config({ path: path.resolve(__dirname, '../../.env') });
 
+const DEFAULT_LIVE_CLIENT_URL = 'https://eventra-india-six.vercel.app';
+
 export const env = {
   port: Number(process.env.PORT) || 5050,
   nodeEnv: process.env.NODE_ENV || 'development',
@@ -15,7 +17,8 @@ export const env = {
   jwtRefreshSecret: process.env.JWT_REFRESH_SECRET || 'aetheria_dev_refresh_secret_2026',
   jwtAccessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '30m',
   jwtRefreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
-  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
+  clientUrl: process.env.CLIENT_URL || DEFAULT_LIVE_CLIENT_URL,
+  liveClientUrl: process.env.LIVE_CLIENT_URL || DEFAULT_LIVE_CLIENT_URL,
   geminiApiKey: process.env.GEMINI_API_KEY || process.env.AI_API_KEY || '',
   openaiApiKey: process.env.OPENAI_API_KEY || '',
   aiApiKey: process.env.AI_API_KEY || '',
@@ -56,3 +59,47 @@ export const env = {
     secondaryStaffEmail: process.env.SEED_STAFF_SECONDARY_EMAIL || ''
   }
 };
+
+function isLocalOrigin(urlStr) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(String(urlStr || '').trim());
+}
+
+/**
+ * Resolves the public frontend origin dynamically so staff & partner emails
+ * always point to the live deployment (https://eventra-india-six.vercel.app)
+ * even when triggered from a local development session.
+ */
+export function resolveClientBaseUrl(req = null) {
+  if (req) {
+    const originHeader = String(req.headers?.origin || '').trim().replace(/\/$/, '');
+    if (originHeader && /^https?:\/\//i.test(originHeader) && !isLocalOrigin(originHeader)) {
+      return originHeader;
+    }
+    const forwardedHost = String(req.headers?.['x-forwarded-host'] || req.headers?.host || '').split(',')[0].trim();
+    const forwardedProto = String(req.headers?.['x-forwarded-proto'] || 'https').split(',')[0].trim() || 'https';
+    if (forwardedHost && !/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(forwardedHost)) {
+      return `${forwardedProto}://${forwardedHost}`;
+    }
+  }
+
+  const liveConfigured = String(process.env.LIVE_CLIENT_URL || '').trim().replace(/\/$/, '');
+  if (liveConfigured && !isLocalOrigin(liveConfigured)) {
+    return liveConfigured;
+  }
+
+  const configured = String(process.env.CLIENT_URL || env.clientUrl || '').trim().replace(/\/$/, '');
+  if (configured && !isLocalOrigin(configured)) {
+    return configured;
+  }
+
+  const vercelHost = process.env.VERCEL_PROJECT_PRODUCTION_URL || process.env.VERCEL_URL || '';
+  if (vercelHost) {
+    return vercelHost.startsWith('http') ? vercelHost.replace(/\/$/, '') : `https://${vercelHost.replace(/\/$/, '')}`;
+  }
+
+  if (process.env.ALLOW_LOCALHOST_EMAIL_LINKS === 'true' && configured) {
+    return configured;
+  }
+
+  return DEFAULT_LIVE_CLIENT_URL;
+}

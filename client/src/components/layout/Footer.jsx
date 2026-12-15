@@ -19,6 +19,7 @@ export function Footer() {
           <p className="text-xs font-mono uppercase tracking-wider text-[#6B6B73]">Explore</p>
           <ul className="space-y-1.5 text-xs text-[#141413]">
             <li><Link to="/explore" className="hover:text-[#065F46] transition-colors">Upcoming Shows &amp; Summits</Link></li>
+            <li><Link to="/guide" className="hover:text-[#065F46] transition-colors">How Eventra Works (Guide)</Link></li>
             <li><Link to="/dashboard" className="hover:text-[#065F46] transition-colors">My Passes &amp; Workspace</Link></li>
             <li><Link to="/auth" className="hover:text-[#065F46] transition-colors">Customer Sign In</Link></li>
             <li>

@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import React, { useState, useEffect } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   LogIn, ArrowLeft, ShieldCheck, CalendarCheck2, Building2, Shield, QrCode, LogOut
 } from 'lucide-react';
@@ -79,11 +79,18 @@ export function RoleLoginPage({ portal = 'organizer' }) {
   const { user, isAuthenticated, login, logout } = useAuth();
   const { toast } = useToast();
   const navigate = useNavigate();
+  const location = useLocation();
 
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(() => location.state?.prefillEmail || '');
   const [password, setPassword] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
+
+  useEffect(() => {
+    if (location.state?.prefillEmail) {
+      setEmail(location.state.prefillEmail);
+    }
+  }, [location.state?.prefillEmail]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();

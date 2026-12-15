@@ -19,6 +19,7 @@ const RoleLoginPage = lazy(() => import('./pages/RoleLoginPage.jsx').then((m) =>
 const StaffActivatePage = lazy(() => import('./pages/StaffActivatePage.jsx').then((m) => ({ default: m.StaffActivatePage })));
 const PartnerPortalPage = lazy(() => import('./pages/PartnerPortalPage.jsx').then((m) => ({ default: m.PartnerPortalPage })));
 const PartnerProgramPage = lazy(() => import('./pages/PartnerProgramPage.jsx').then((m) => ({ default: m.PartnerProgramPage })));
+const PlatformGuidePage = lazy(() => import('./pages/PlatformGuidePage.jsx').then((m) => ({ default: m.PlatformGuidePage })));
 const PrivacyPolicyPage = lazy(() => import('./pages/PrivacyPolicyPage.jsx').then((m) => ({ default: m.PrivacyPolicyPage })));
 const TermsPage = lazy(() => import('./pages/TermsPage.jsx').then((m) => ({ default: m.TermsPage })));
 const ContactUsPage = lazy(() => import('./pages/ContactUsPage.jsx').then((m) => ({ default: m.ContactUsPage })));
@@ -101,10 +102,13 @@ function AppShell() {
             <Route path="/organizer/login" element={<RoleLoginPage portal="organizer" />} />
             <Route path="/vendor/login" element={<RoleLoginPage portal="vendor" />} />
             <Route path="/staff-portal/login" element={<RoleLoginPage portal="staff" />} />
+            <Route path="/stsff-portal/login" element={<Navigate to="/staff-portal/login" replace />} />
             <Route path="/staff-portal/activate" element={<StaffActivatePage />} />
             <Route path="/system-control/login" element={<RoleLoginPage portal="super_admin" />} />
             <Route path="/system-control" element={<RoleLoginPage portal="super_admin" />} />
             <Route path="/partner-program" element={<PartnerProgramPage />} />
+            <Route path="/guide" element={<PlatformGuidePage />} />
+            <Route path="/how-it-works" element={<PlatformGuidePage />} />
             <Route path="/partners" element={<PartnerPortalPage />} />
             <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
             <Route path="/privacy" element={<PrivacyPolicyPage />} />
