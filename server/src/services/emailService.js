@@ -274,7 +274,7 @@ export function buildGroundStaffWelcomeEmail({
   inviteToken = '',
   isNewAccount = true
 }) {
-  const baseUrl = String(env.clientUrl || 'http://localhost:5173').replace(/\/$/, '');
+  const baseUrl = String(env.clientUrl).replace(/\/$/, '');
   const loginUrl = `${baseUrl}/staff-portal/login`;
   const activationUrl = inviteToken ? `${baseUrl}/staff-portal/activate?token=${encodeURIComponent(inviteToken)}` : '';
   const workspaceUrl = `${baseUrl}/staff/dashboard`;
