@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
 import { apiRequest, getStoredTokens, setStoredTokens, clearStoredTokens } from '../services/api.js';
+import { useToast } from './ToastContext.jsx';
 
 const AuthContext = createContext(null);
 
@@ -30,6 +31,7 @@ export function getRoleLoginPath(role) {
 }
 
 export function AuthProvider({ children }) {
+  const toastCtx = useToast();
   const [user, setUser] = useState(null);
   const [permissions, setPermissions] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -101,6 +103,7 @@ export function AuthProvider({ children }) {
     clearStoredTokens();
     setUser(null);
     setPermissions([]);
+    toastCtx?.toast?.('Signed out successfully.', 'success');
   };
 
   const updateProfile = async (updates) => {
